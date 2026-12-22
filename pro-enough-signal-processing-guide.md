@@ -512,7 +512,7 @@ How quickly harmonics fade depends on how rough the waveform is. This is a lovel
 
 An **octave** is a doubling of frequency. Sharp things in time are wide in frequency, and that trade-off never goes away.
 
-> **Try It Yourself (8 mins):** (a) A square wave has a fundamental of 250 Hz. List its first four nonzero harmonics. How far below the fundamental, in dB, is the third? (b) You see a buzzing mains hum with strong lines at 60, 180 and 300 Hz but weak ones at 120 and 240. What does that suggest about its shape?
+> **Try It Yourself (8 mins):** (a) A square wave has a fundamental of 250 Hz. List its first four nonzero harmonics. How far below the fundamental, in dB, is the 750 Hz one? (b) You see a buzzing mains hum with strong lines at 60, 180 and 300 Hz but weak ones at 120 and 240. What does that suggest about its shape?
 
 ### 10. Four Fourier Transforms, Untangled
 
@@ -726,7 +726,7 @@ The rectangle's sin is its sharp edges. A **window** tapers the block to zero at
 | **Hann** | 4 | −31 dB | **The default. Start here.** |
 | Hamming | 4 | −43 dB | Filter design; one nearby interferer |
 | Blackman | 6 | −58 dB | A weak tone near a strong one |
-| Flat top | 10 | about −90 dB | Measuring amplitude accurately |
+| Flat top | 10 | about −88 dB | Measuring amplitude accurately |
 
 A window also makes everything smaller, because it fades most of the block. Divide amplitudes by the window's sum instead of by $N$ and tones come out right again.
 
@@ -1423,9 +1423,9 @@ Take one FFT of white noise and you get a jagged mess, and here's the surprise: 
 
 **Welch's method** (Peter Welch, 1967) spends the data differently. Cut it into overlapping blocks, window each, and average the power spectra. You give up frequency detail and get back a trustworthy curve.
 
-![Two spectra of the same noise with one weak tone. Top: a single long FFT is a dense jagged band about 20 dB thick. Bottom: Welch's average is a smooth line with a clear bump at the tone.](figures/fig10_welch.svg)
+![Two spectra of the same noise, which has a gentle resonance at 2.5 kHz. Top: a single long FFT is a dense jagged band more than 20 dB thick. Bottom: Welch's average is a smooth line with a clear bump at the resonance.](figures/fig10_welch.svg)
 
-*Figure 13. The same ten seconds of data. Averaging turns grass into a lawn.*
+*Figure 13. The same ten seconds of data. Averaging turns grass into a lawn, and its shape and level can finally be read.*
 
 ```python
 import numpy as np
@@ -1453,7 +1453,7 @@ Welch    mean/true 0.999, scatter 8%, bins 7.81 Hz apart
 RMS from 1 to 2 kHz: 0.1005, expected 0.1000
 ```
 
-Both are right *on average*. Only one is any use to look at.
+Both are right *on average*. Only one can be read at a glance. (For finding a pure, steady *tone*, the long FFT is the better tool, because its narrow bins let in so little noise.)
 
 `nperseg` is the knob. Larger gives finer frequency detail and more scatter. Start with blocks that give you 5 to 10 bins across the narrowest feature you care about, and check that at least 10 blocks fit in your data. If they don't, record for longer.
 
@@ -1724,7 +1724,7 @@ from scipy import signal
 from message_make import FS, make
 
 x = make()["recording"]
-f, P = signal.welch(x, FS, nperseg=8000, average="median")    # 1 Hz bins, click-resistant
+f, P = signal.welch(x, FS, nperseg=8000, average="median")    # 1 Hz bins
 dB = 10 * np.log10(P)
 peaks, _ = signal.find_peaks(dB, prominence=15)
 print("lines at", f[peaks][:12].astype(int), "... Hz")
@@ -1746,7 +1746,7 @@ Now the uncomfortable discovery. The message uses 800 to 1,500 Hz, and the hum h
 > [!TIP]
 > **Keep the original file untouched, and write down every step.** Better still, make the whole chain a script. When someone asks "what did you do to this recording?", the script is the answer.
 
-> **Try It Yourself (5 mins):** (a) A colleague in Europe sends a similar recording. Which of the eight tones would its hum (50 Hz and multiples) hit? (b) Why does the code use `average="median"`? Change it to `"mean"` and compare the floor.
+> **Try It Yourself (5 mins):** (a) A colleague in Europe sends a similar recording. Which of the eight tones would its hum (50 Hz and multiples) hit? (b) The code uses `average="median"` to resist clicks. Change it to `"mean"` and compare the floor. Why does it barely matter here? (Count the clicks in each one-second block.)
 
 ### 29. Finding the Clicks
 
@@ -2433,3 +2433,449 @@ A surprising number of "signal" problems are timestamp problems. Sensor librarie
 Before you show anyone a result: (1) does the energy match in both domains (Parseval)? (2) does the axis make sense at one known frequency? (3) does the effect survive a different window or block length? (4) does it vanish when the signal is absent? Four yeses, and you're not just pro enough, you're ahead of a good share of published plots.
 
 > **Try It Yourself (10 mins):** Diagnose these. (a) A 100 Hz test tone shows up at 50 Hz. (b) A fan's spectrum at $f_s = 1{,}000$ Hz has a peak at 380 Hz. At $f_s = 1{,}200$ Hz it has moved to 580 Hz. What's the true frequency, if it's below 1 kHz? (c) A temperature log has one giant spike at 0 Hz and nothing else visible. (d) Run white noise through a 9–11 Hz band-pass filter and plot it. Would you have believed it?
+
+## Appendix A: The "Pro Enough" Signal Processing Cheat Sheet
+
+### Numbers and Formulas
+
+| Quantity | Formula | Note |
+| :--- | :--- | :--- |
+| Nyquist frequency | $f_s/2$ | Filter *before* sampling |
+| Apparent (aliased) frequency | $\lvert f - f_s\,\text{round}(f/f_s)\rvert$ | Section 5 |
+| Bin spacing | $f_s/N = 1/T$ | Set by recording length |
+| Bins for real data | $N/2 + 1$ | From `rfft` |
+| Sine amplitude from an FFT | $2\lvert X[k]\rvert/\sum w[n]$ | $\sum w = N$ with no window |
+| RMS of a sine | $A/\sqrt2$ | −3 dB from peak |
+| Decibels | $10\log_{10}$ power, $20\log_{10}$ amplitude | Always relative to something |
+| Quantization SNR | $6.02B + 1.76$ dB | Full-scale sine |
+| Averaging $K$ repeats | $+10\log_{10}K$ dB | Needs alignment |
+| Narrowing noise to band $B$ | $+10\log_{10}(f_s/2B)$ dB | White noise |
+| Noise in a band | density $\times\sqrt{B}$ | For V/√Hz |
+| FIR length | $N \approx A_{\text{stop}} f_s/(22\,\Delta f)$ | $A_{\text{stop}}$ in dB |
+| FIR delay (linear phase) | $(N-1)/2$ samples | |
+| One-pole smoother | $\alpha = 1 - e^{-2\pi f_c/f_s}$ | $f_c \ll f_s$ |
+| Butterworth slope | 6 dB per octave per order | −3 dB at cutoff |
+| Notch width | $f_0/Q$ | Narrow means long ringing |
+| Matched filter peak SNR | $E/\sigma^2$ | Shape doesn't matter |
+| FM bandwidth (Carson) | $2(f_\Delta + f_{\max})$ | |
+
+### Which Tool?
+
+| I want to... | Use | SciPy or NumPy |
+| :--- | :--- | :--- |
+| See what frequencies are in a recording | Windowed FFT | `np.fft.rfft`, `rfftfreq` |
+| Measure a noise level | Welch PSD | `signal.welch` |
+| See frequencies change over time | Spectrogram | `signal.ShortTimeFFT` |
+| Watch a few known tones | Goertzel | `sp.goertzel_power` in `code/` |
+| Low-pass, no fuss | Windowed-sinc FIR | `signal.firwin`, then `np.convolve` |
+| Meet a spec with fewest taps | Parks–McClellan | `signal.remez` |
+| Filter live, cheaply | Butterworth biquads | `signal.butter(..., output="sos")`, `sosfilt` |
+| Filter a file without delay | Zero-phase | `signal.sosfiltfilt` |
+| Remove steady hum | Fit and subtract, or notch | `np.linalg.lstsq`, `signal.iirnotch` |
+| Remove clicks | Robust threshold, median | `signal.medfilt`, `scipy.ndimage.median_filter` |
+| Find a known shape | Matched filter | `signal.correlate` |
+| Measure a delay | Cross-correlation | `signal.correlate`, `correlation_lags` |
+| Cancel noise with a reference | NLMS | `sp.nlms` in `code/` |
+| Get an envelope | Band-pass, then analytic signal | `signal.hilbert` |
+| Change sample rate | Polyphase | `signal.resample_poly` |
+| Convolve something long | FFT convolution | `signal.fftconvolve`, `oaconvolve` |
+| Keep edges, lose noise | Wavelet threshold | `pywt.wavedec`, `threshold`, `waverec` |
+| Unevenly spaced samples | Lomb–Scargle | `signal.lombscargle` |
+
+### Windows at a Glance
+
+| Window | Main lobe (bins) | Side lobes | Pick it when |
+| :--- | :--- | :--- | :--- |
+| None | 2 | −13 dB | The block fits the signal exactly |
+| Hann | 4 | −31 dB | You're not sure |
+| Hamming | 4 | −43 dB | Designing FIR filters |
+| Blackman | 6 | −58 dB | Weak tone near a strong one |
+| Flat top | 10 | about −88 dB | Reading amplitudes |
+
+### Fourier Pairs and Habits
+
+| Time | Frequency |
+| :--- | :--- |
+| Convolve | Multiply |
+| Multiply (window) | Smear |
+| Delay $k$ samples | Multiply by $e^{-j\omega k}$ |
+| Narrow | Wide |
+| Sampled | Repeats |
+| Real | Mirror symmetric |
+
+Before you trust a plot: known sine in, window on, mean removed, axis in hertz, scale in dB, reference stated.
+
+### Greek Letters and Symbols
+
+| Symbol | Said | Here it means |
+| :--- | :--- | :--- |
+| $\omega$ | omega | Frequency in radians per sample |
+| $\phi$ | phi | Phase |
+| $\alpha$ | alpha | Smoothing constant; biquad helper |
+| $\mu$ | mu | Step size in LMS |
+| $\sigma$ | sigma | Standard deviation, RMS of noise |
+| $\tau$ | tau | Delay |
+| $\Delta$ | delta | A step or difference |
+| $\Sigma$ | capital sigma | Add them all up |
+| $j$ | | $\sqrt{-1}$ |
+| $*$ | | Convolution between signals; conjugate as a superscript |
+
+## Appendix B: The "Pro Enough" Glossary
+
+### 0–9
+- **1/f noise:** see *Pink noise*.
+
+### A
+- **AAC (Advanced Audio Coding):** A lossy audio format that uses the MDCT and masking.
+- **Adaptive filter:** A filter that adjusts its own coefficients to reduce an error.
+- **ADC (Analog-to-Digital Converter):** Measures a voltage at regular moments and outputs numbers.
+- **Alias:** A frequency above Nyquist disguised as a lower one.
+- **AM (Amplitude Modulation):** Putting a message on a carrier by varying its size.
+- **Analytic signal:** A complex signal with no negative frequencies; its length is the envelope.
+- **Anti-aliasing filter:** A low-pass filter used before sampling or before lowering the sample rate.
+- **Arithmetic coding:** An entropy coder that packs a whole message into one long fraction.
+- **Audio EQ Cookbook:** Robert Bristow-Johnson's biquad formulas, hosted by the W3C.
+- **Autocorrelation:** A signal correlated with itself; reveals repetition.
+
+### B
+- **Band-pass filter:** Keeps a middle range of frequencies.
+- **Bandwidth:** The width of the frequency range a signal occupies or a system passes.
+- **Bessel filter:** An IIR family with nearly constant delay and a gentle slope.
+- **Bilinear transform:** Converts an analog filter design to a digital one.
+- **Bin:** One output of a DFT, covering a slot $f_s/N$ wide.
+- **Biquad:** A second-order filter section, the building block of IIR filters.
+- **Blackman window:** A window with very low side lobes and a wide main lobe.
+- **Butterworth filter:** An IIR family with the flattest possible passband.
+
+### C
+- **Carrier:** The high-frequency tone that carries a message.
+- **Carson's rule:** Estimates FM bandwidth.
+- **Causal:** Reacting only to the present and past.
+- **Chebyshev filter:** An IIR family that trades ripple for steepness.
+- **Checksum:** Extra data computed from a message to detect errors.
+- **Chirp:** A tone that sweeps through a range of frequencies.
+- **Circular convolution:** Convolution that wraps around, as DFT multiplication does without padding.
+- **Clipping:** Flattening of peaks that exceed the available range.
+- **Complex baseband:** A radio signal shifted to be centered on 0 Hz, stored as I + jQ.
+- **Constellation:** A plot of received symbols in the I–Q plane.
+- **Convolution:** Adding up scaled, shifted copies of an impulse response; what LTI systems do.
+- **Convolution theorem:** Convolution in time equals multiplication in frequency.
+- **Convolutional neural network (CNN):** A network that learns its own filter kernels.
+- **Correlation, cross-correlation:** Sliding one signal along another and measuring the match.
+- **Cutoff frequency:** Where a filter's gain has dropped by an agreed amount, often 3 dB.
+
+### D
+- **DAC (Digital-to-Analog Converter):** Turns numbers into a voltage.
+- **dBFS:** Decibels relative to digital full scale.
+- **dBm:** Decibels relative to one milliwatt.
+- **DC:** The constant part, or average, of a signal; 0 Hz.
+- **DCT (Discrete Cosine Transform):** A real-valued relative of the DFT used in JPEG.
+- **Decibel (dB):** A logarithmic ratio of powers or amplitudes.
+- **Decimation:** Low-pass filtering and then keeping every $M$-th sample.
+- **Deviation:** How far an FM signal swings from its carrier frequency.
+- **DFT (Discrete Fourier Transform):** $N$ samples in, $N$ frequency bins out.
+- **Difference equation:** The recipe that computes a filter's output from inputs and past outputs.
+- **Dither:** Small noise added before rounding to prevent distortion.
+- **DSP:** Digital signal processing, or a chip built for it.
+- **DTFT (Discrete-Time Fourier Transform):** The continuous spectrum of a list of samples.
+
+### E
+- **Elliptic (Cauer) filter:** The steepest IIR family, with ripple in both bands.
+- **Energy:** The sum of a signal's squared samples.
+- **Energy compaction:** Packing most of a signal's energy into few coefficients.
+- **ENOB (Effective Number of Bits):** An ADC's real resolution after noise.
+- **Entropy coding:** Lossless packing that gives common values short codes.
+- **Envelope:** The slowly varying outline of an oscillating signal.
+- **Equiripple:** Having error ripples of equal height.
+- **Es/N0, Eb/N0:** Energy per symbol, or per bit, divided by noise density.
+
+### F
+- **False alarm rate:** How often a detector fires with nothing there.
+- **FFT (Fast Fourier Transform):** A fast algorithm for the DFT.
+- **Filter:** A system that passes some frequencies and reduces others.
+- **Filter bank:** A set of filters splitting a signal into bands.
+- **FIR (Finite Impulse Response):** A filter without feedback.
+- **Fixed point:** Fractions stored as scaled integers.
+- **FLAC (Free Lossless Audio Codec):** A lossless audio format.
+- **Flat-top window:** A window for accurate amplitude readings.
+- **FM (Frequency Modulation):** Putting a message on a carrier by varying its frequency.
+- **Fourier series:** A repeating signal as a sum of harmonics.
+- **Fourier transform:** A signal's description by frequency.
+- **Fundamental:** The lowest frequency of a repeating signal.
+
+### G
+- **Gaussian:** Bell-curve shaped.
+- **Gibbs phenomenon:** The roughly 9% overshoot beside a jump when high frequencies are cut off.
+- **GNU Radio:** A free toolkit for building software radios from blocks.
+- **Goertzel algorithm:** Computes one DFT frequency cheaply.
+- **Gray coding:** Labeling neighbors so that they differ by one bit.
+- **Group delay:** How late a filter makes a packet of energy, by frequency.
+
+### H
+- **Haar wavelet:** The simplest wavelet, built from sums and differences.
+- **Hamming window, Hann window:** Two common tapers; Hann is the default for spectra.
+- **Harmonic:** A whole-number multiple of a fundamental.
+- **Headroom:** Spare range above the signal's peak.
+- **High-pass filter:** Keeps high frequencies.
+- **Hilbert transform:** Shifts every frequency by a quarter cycle.
+- **Huffman coding:** An entropy coder with whole-bit codes.
+- **Hum:** Interference at the mains frequency and its multiples.
+
+### I
+- **I/Q:** The in-phase and quadrature parts of a radio signal.
+- **IIR (Infinite Impulse Response):** A filter with feedback.
+- **Impulse response:** What a system outputs when given a single spike.
+- **Instantaneous frequency:** How fast the analytic signal is turning.
+- **Interpolation:** Raising the sample rate, or estimating between samples.
+
+### J
+- **JPEG (Joint Photographic Experts Group):** The committee and its 1992 lossy image format.
+- **JPEG 2000:** A later image format based on wavelets.
+
+### K
+- **Kalman filter:** Blends a model with noisy measurements, updating as data arrives.
+- **Kernel:** A small grid of weights used to filter an image.
+
+### L
+- **Latency:** Delay from input to output.
+- **Leakage:** A tone's energy spreading over many bins.
+- **Least squares:** Choosing parameters that minimize the sum of squared errors.
+- **Limit cycle:** Endless small output caused by rounding inside a feedback filter.
+- **Linear:** Obeying scaling and addition.
+- **Linear phase:** Delaying all frequencies equally.
+- **LMS (Least Mean Squares):** A simple rule for updating an adaptive filter; NLMS is the normalized form.
+- **Lomb–Scargle periodogram:** A spectrum estimate for unevenly spaced samples.
+- **Low-pass filter:** Keeps low frequencies.
+- **LTI (Linear Time-Invariant):** Linear, and behaving the same at all times.
+
+### M
+- **Main lobe:** The central peak of a window's spectrum.
+- **Mask:** A list of which samples to trust.
+- **Masking:** A loud sound hiding a quieter one.
+- **Matched filter:** Correlation with a known shape; the best linear detector in white noise.
+- **matplotlib:** Python's standard plotting library.
+- **MDCT (Modified Discrete Cosine Transform):** An overlapping DCT used by audio codecs.
+- **Median filter:** Replaces each sample by the middle value of its neighborhood.
+- **MFSK (Multiple Frequency-Shift Keying):** Sending data as a choice among several tones.
+- **Modulation:** Putting information onto a carrier.
+- **Moiré:** Aliasing patterns in images.
+- **MP3:** A lossy audio format from the 1990s.
+
+### N
+- **NOAA Weather Radio:** Continuous US weather broadcasts near 162 MHz.
+- **Noise floor:** The level below which signals disappear in noise.
+- **Notch filter:** Removes a narrow range of frequencies.
+- **NumPy:** Python's array library.
+- **Nyquist frequency:** Half the sample rate.
+
+### O
+- **Octave:** A doubling of frequency.
+- **Opus:** An open, low-delay audio codec.
+- **Order:** The number of delays a filter uses; higher means steeper.
+- **Orthogonal:** Not leaking into each other; their product averages to zero.
+- **Overlap-add, overlap-save:** Ways to filter long signals in blocks with FFTs.
+- **Oversampling:** Sampling faster than strictly needed.
+
+### P
+- **Parks–McClellan:** An algorithm that designs equiripple FIR filters.
+- **Parseval's theorem:** Energy is equal in time and frequency.
+- **Passband:** The range a filter should let through.
+- **Periodogram:** A power spectrum from one FFT.
+- **Phase:** Where in its cycle a sinusoid is.
+- **Phasor:** A complex number storing a sinusoid's size and phase.
+- **Pink noise:** Noise that is stronger at low frequencies.
+- **PNG (Portable Network Graphics):** A lossless image format.
+- **Pole:** A value of $z$ where a transfer function blows up.
+- **Polyphase filter:** An efficient arrangement for changing sample rates.
+- **Power:** Average squared value of a signal.
+- **Prewarping:** Adjusting a cutoff before the bilinear transform bends it.
+- **PSD (Power Spectral Density):** Noise power per hertz.
+- **PySDR:** A free online textbook on software radio with Python.
+- **PyWavelets:** Python's wavelet library.
+
+### Q
+- **Q (quality factor):** How narrow a resonance or notch is.
+- **Q14, Q15:** Fixed-point formats with 14 or 15 fractional bits.
+- **QPSK (Quadrature Phase-Shift Keying):** Digital modulation with four phases.
+- **Quantization:** Rounding values to a limited set of levels.
+
+### R
+- **Radix-2:** An FFT that splits in halves.
+- **Reconstruction:** Rebuilding a continuous signal from samples.
+- **Remez exchange:** The search method inside Parks–McClellan.
+- **Resolution:** The smallest frequency difference you can separate.
+- **Ring buffer:** A fixed array used in a circle to pass data between producer and consumer.
+- **Ringing:** Oscillation that continues after an event.
+- **RMS (Root Mean Square):** The effective level of a signal.
+- **Root-raised-cosine:** A pulse shape used as a matched pair in digital radio.
+- **RTL-SDR:** A cheap USB dongle used as a receive-only software radio.
+
+### S
+- **Sample rate ($f_s$):** Samples per second.
+- **Sampling theorem:** Samples taken faster than twice the highest frequency capture a signal completely.
+- **Saturating arithmetic:** Clipping on overflow, not wrapping around.
+- **Scalloping loss:** The low amplitude reading of a tone that falls between bins.
+- **SciPy:** Python's scientific library; `scipy.signal` is its signal toolbox.
+- **SDR (Software-Defined Radio):** A radio whose processing is mostly code.
+- **Second-order sections (SOS):** A filter stored as a chain of biquads.
+- **Separable:** Able to be split into a row pass and a column pass.
+- **Side lobe:** A smaller peak beside the main lobe.
+- **Sideband:** A copy of the message beside the carrier.
+- **Sinc:** $\sin(\pi x)/(\pi x)$, the ideal reconstruction pulse.
+- **SNR (Signal-to-Noise Ratio):** Signal power over noise power.
+- **Sobel kernel:** Finds edges in images.
+- **Spectrogram:** A picture of frequency content over time.
+- **Spectrum:** A signal's content by frequency.
+- **Stable:** Producing bounded output from any bounded input.
+- **STFT (Short-Time Fourier Transform):** FFTs of short overlapping blocks.
+- **Stopband:** The range a filter should remove.
+- **Symbol:** One choice from the menu in digital modulation.
+
+### T
+- **Taps:** The coefficients of an FIR filter.
+- **Threshold effect:** FM's sudden collapse as noise rises.
+- **Time-invariant:** Behaving the same whenever you use it.
+- **TPDF (Triangular Probability Density Function) dither:** Dither made from two uniform random numbers.
+- **Transfer function:** A filter written as a fraction in $z$.
+- **Transition band:** The gap between passband and stopband.
+- **Twiddle factor:** The phasor used to combine halves in an FFT.
+
+### U
+- **Uncertainty principle:** Fine detail in time costs detail in frequency.
+- **Underrun:** An audio buffer running dry, heard as a click.
+- **Unit circle:** The points $\lvert z\rvert = 1$, where frequency response lives.
+- **Unwrap:** Removing artificial 360° jumps from phase.
+- **uv:** A fast Python package and project manager.
+
+### W
+- **WAV:** A simple uncompressed audio file format.
+- **Wavelet:** A short wiggle used to analyze signals at many scales.
+- **Welch's method:** Averaging spectra of overlapping blocks.
+- **White noise:** Noise with a flat spectrum.
+- **Whitening:** Filtering noise until its spectrum is flat.
+- **Wiener–Khinchin theorem:** The power spectrum is the Fourier transform of the autocorrelation.
+- **Window:** A taper applied to a block before an FFT.
+
+### Z
+- **z-transform:** Turns delays into powers of $z^{-1}$.
+- **Zero:** A value of $z$ where a transfer function is zero.
+- **Zero padding:** Adding zeros to get more closely spaced bins.
+- **Zero-phase:** Causing no delay at any frequency, as forward–backward filtering does.
+
+## Appendix C: Where to Learn More
+
+### Free Online
+
+- ***The Scientist and Engineer's Guide to Digital Signal Processing*, Steven W. Smith** (dspguide.com). Friendly, practical, almost no calculus. The best second stop after this guide.
+- ***Think DSP*, Allen B. Downey** (greenteapress.com). Learn by coding in Python. Free to read, and a second edition is in progress.
+- ***PySDR*, Marc Lichtman** (pysdr.org). Software radio and digital communications in Python, with excellent animations.
+- ***Discrete-Time Signal Processing*, Alan V. Oppenheim and Ronald W. Schafer.** The standard university text. MIT OpenCourseWare offers the third edition free, alongside Oppenheim's lectures. This is where the proofs live.
+- **Julius O. Smith III's online books** (ccrma.stanford.edu/~jos). Deep, musical and thorough on filters and spectra.
+- **SciPy's signal processing tutorial** (docs.scipy.org). Short, current, and matches the functions you'll use.
+- **Audio EQ Cookbook** (w3.org/TR/audio-eq-cookbook). Every standard biquad formula on one page.
+
+### Books Worth Owning
+
+- ***Understanding Digital Signal Processing*, Richard G. Lyons.** Patient explanations and a treasury of practical tricks. If you buy one book, buy this one.
+- ***The Fourier Transform and Its Applications*, Ronald N. Bracewell.** Builds real intuition for transform pairs.
+- ***Adaptive Filter Theory*, Simon Haykin.** The reference for Section 25's subject.
+- ***A Wavelet Tour of Signal Processing*, Stéphane Mallat.** For when Section 38 wasn't enough. Mathematical.
+
+### Watch, Ask and Practice
+
+- **3Blue1Brown** (YouTube). The videos on the Fourier transform and convolution are the best pictures of either.
+- **Signal Processing Stack Exchange** (dsp.stackexchange.com). Good questions get expert answers.
+- **DSPRelated.com.** Articles and a long-running forum by practicing engineers.
+- **GNU Radio's tutorials** (wiki.gnuradio.org). Many work without any hardware.
+- **Audacity** (audacityteam.org). A free audio editor with a spectrogram view, handy for looking at your own recordings.
+
+### Sibling Guides
+
+- *The "Pro Enough" Guide to Trigonometry* and *The "Pro Enough" Guide to Calculus* for the foundations.
+- *The "Pro Enough" Guide to Linear Algebra* for least squares and orthogonality.
+- *The "Pro Enough" Guide to Building Lasers, Sonar & Sensing Devices* to put real signals into your code.
+- *The "Pro Enough" Guide to Recording, Mixing & Spatial Audio* for the musical side of filters.
+- *The "Pro Enough" Guide to Robotics & Control Systems* for Kalman filters and feedback.
+- *The "Pro Enough" Guide to Machine Learning Fundamentals* for what to do once you have good features.
+
+## Appendix D: Answers to the Try It Yourself Problems
+
+**§1.** Open-ended. Examples: room temperature (time, minutes), touchscreen voltage (position and time, milliseconds), light from an LED bulb (time, often flickering at twice the mains frequency or far faster).
+
+**§2.** 100 samples at 18.18 per cycle is 5.5 cycles.
+
+**§3.** (a) 34 = 40 − 6, so $100/2 = 50$ (exactly 50.1). (b) Powers add: $\sqrt{0.01 + 0.01} = 0.141$, up 3 dB, not 6. (c) You should get about 0.141.
+
+**§4.** (a) LTI. (b) Time-invariant, not linear. (c) Linear, not time-invariant: delaying the input by one sample picks out different samples. (d) LTI.
+
+**§5.** 25 kHz appears at 23 kHz, 47 kHz at 1 kHz, 100 kHz at 4 kHz. The wheel is $23 - 24 = -1$: it seems to turn *backward* once per second.
+
+**§6.** (a) $3.3/1024 = 3.2$ mV; about 62 dB. (b) Plain rounding gives pure silence, because the tone never reaches half a step. Dithered, it reads 0.400.
+
+**§7.** (a) $3 - 4j$ has length 5 and angle −53.1°, so $5\cos(\omega n - 53.1°)$. (b) $H = 1 - e^{-j\omega}$, with gain $2\sin(\omega/2)$: 0 at zero frequency, 2 at Nyquist. A (crude) high-pass, or differentiator.
+
+**§8.** (a) $[1, 2, 3, 2, 1]$, a triangle. (b) Delays by two samples. (c) $h[0] = 1$, $h[400] = 0.5$, zero elsewhere; 50 ms.
+
+**§9.** (a) 250, 750, 1,250 and 1,750 Hz. The 750 Hz one is $20\log_{10}(1/3) = -9.5$ dB. (b) It's nearly symmetric: the negative half looks like the positive half flipped.
+
+**§10.** (a) DFT. (b) Fourier series. (c) DTFT, evaluated at many points. (d) Fourier transform.
+
+**§11.** (a) $[0, 2, 0, 2]$: a cosine of amplitude 1 at a quarter of the sample rate. (b) 11.72 Hz; bin 85, at 996 Hz. (c) $(5-8) \times 100 = -300$ Hz.
+
+**§12.** (a) $32{,}768 \times 16 = 524{,}288$, which is 8,192 times fewer than $N^2$. (b) $E = [4, -2]$, $O = [6, -2]$. $X[0] = 10$, $X[2] = -2$, $X[1] = -2 + (-j)(-2) = -2+2j$, $X[3] = -2-2j$. Yes.
+
+**§13.** (a) About $2/2 = 1$ second. (b) Any multiple of 20 samples (one 50 Hz cycle), such as 1,000. (c) None of them clearly. At 3.5 bins away, the weak tone is inside the strong one's main lobe or on its steepest slope. Record for longer.
+
+**§14.** (a) 640 samples, 40 ms. (b) Shorter, and you lose frequency detail. (c) $8000/2048 = 3.9$ Hz.
+
+**§15.** (a) $r[0] = 6$, $r[1] = 4$, $r[2] = 1$. (b) $0.2/343 \times 48{,}000 = 28$ samples. A result of 60 is physically impossible for direct sound: suspect an echo, a repeating signal, or a bug.
+
+**§16.** (a) $0.8 \pm 0.4j$, radius 0.894, so stable. The angle is 26.6°, which is 590 Hz. (b) At $j$, $-1$ and $-j$: it silences $f_s/4$ and $f_s/2$.
+
+**§17.** (a) $60/(22 \times 100/48000) \approx 1{,}309$. (b) With equal weights, `remez` reaches only about −52 dB at 1,309 taps and needs roughly 1,600 for −60 dB. The estimate was about 20% low, a decent starting point. (c) The tap count depends on $\Delta f/f_s$, so a lower rate needs fewer taps.
+
+**§18.** (a) $-10\log_{10}(1 + 2^8) = -24.1$ dB. (b) $1 - e^{-2\pi \times 0.02} = 0.118$. (c) Yes: small ripples in the passband, larger bounces in the stopband.
+
+**§19.** (a) $Q = 50$. (b) 9,830. (c) 69% of it. Ten times narrower means ten times slower to respond.
+
+**§20.** (a) $50/500 = 100$ ms, and the code's peak moved from 1.000 to 1.100 s. (b) `filtfilt` isn't causal, so the response leaked backward in time. Repeat the timing with a forward-only filter.
+
+**§21.** (a) 10 gives 320 Hz with Nyquist at 160 Hz. The stopband should begin by 160 Hz, or by 220 Hz if you can tolerate aliases above 100 Hz. (b) Up 3, down 2. (c) 48 million per second. At 8 kHz: about 167 taps × 8,000 = 1.3 million, 36 times fewer.
+
+**§22.** (a) $10\log_{10}(4000/200) = 13$ dB. (b) 20 dB of gain needs 100. (c) 60 is a multiple of 10, so the hum has the same phase in every trial and adds up just like the signal. Use a rate that doesn't divide evenly into 60, or jitter the trigger times.
+
+**§23.** (a) $5 \times \sqrt{400} = 100$ µV. (b) $1/1000 = 0.001$ per Hz. (c) Scatter was about 4% at 256, 8% at 1,024 and 24% at 8,192.
+
+**§24.** (a) $E = 25$, so 25, or 14 dB. The peak is 5σ. (b) Worse: energy is $2 \times \frac14 = \frac12$, down 3 dB.
+
+**§25.** (a) The guess is 0, so the error is 5. The power is $1 + 4 = 5$, so the taps become $[1, 2]$. The new error is $5 - (1 + 4) = 0$. (b) Taps 4–6 of the room can't be represented, so the output SNR gets stuck near −8 dB.
+
+**§26.** (a) $5e^{j(\omega n - \pi/2)}$; the envelope is 5. (b) $2\lvert\cos(2\pi \cdot 2t)\rvert$: it pulses 4 times a second. Beats. (c) The frequency, by a mile: its error was about 1,000 Hz RMS in our run, while the envelope's was 0.09. Band-pass first.
+
+**§27.** (a) $0.2 + (38 \times 2) \times 0.08 = 6.28$ s. (b) $1/5 = 0.2$ s, or 200 ms.
+
+**§28.** (a) All eight. Every multiple of 100 is a multiple of 50. (b) The two agree within about 0.2 dB. With 60 clicks in 8 seconds, *every* one-second block contains several, so the median block is as contaminated as the average one. A median only helps when fewer than half the blocks are bad.
+
+**§29.** (a) The mask grows from 3.3% to 7.5%, mostly healthy samples flagged by chance. (b) 0.27%, or about 175 samples.
+
+**§30.** (a) Digits 1, 4 and 7. The nearest line to 800 Hz is 40 Hz away. (b) $0.6 \times 8.1 = 4.9$. (c) An 8-second fit can only absorb a slice about 1/8 Hz wide, while an 80 ms tone is spread over about 12.5 Hz, so about 1% of its energy is at risk.
+
+**§31.** (a) 100. `mode="same"` trims 100 samples from the start, which removes the delay. (b) In our run SNR rose to 1.6 dB and the message still decoded, but the chirp loses its ends (it spans 700–1,600 Hz), so its peak stood out less: 2.9 times the next-highest, down from 3.2.
+
+**§32.** (a) $2\times8+0 = 16$ is P, 21 is U, 13 is M, 16 is P. (b) Half a slot off gives garbage (33 wrong tones in our run). It survived shifts up to 200 samples and began failing at 240.
+
+**§33.** (a) $0.0144 \times 640/(4 \times 0.09) = 25.6$, or 14.1 dB. (b) 3 dB, at half the message speed. (c) About 15% of samples get masked and it still decodes perfectly in the runs we tried. A masked sample costs energy, not information.
+
+**§34.** (a) 20 kHz. (b) $2(5 + 3) = 16$ kHz. (c) Its lead shrinks at low noise (from about 20 dB to 10 at noise 0.3), but it no longer collapses at noise 1.0, because the narrower receiver filter lets in less noise. Wide FM buys quality when the signal is strong. Narrow FM buys range.
+
+**§35.** (a) 4 bits. The points are closer together, so you need a better SNR. (b) 2 million bits per second. (c) `z = x * np.exp(-2j*np.pi*fc*t)`, then `z = np.convolve(z, signal.firwin(101, 14_000, fs=fs), mode="same")`, then `z = z[::5]`.
+
+**§36.** (a) $500 - 400 = 100$, unchanged; $500 - 320 = 180$, exaggerated. (b) Yes: a row $[\frac13, \frac13, \frac13]$ and the same as a column. (c) It gives the difference between neighbors, a crude derivative (high-pass).
+
+**§37.** (a) $-83/24 = -3.46$, stored as −3, returns −72, an error of 11. (b) Only DC: $(148 - 128) \times 8 = 160$. (c) 36 MB, 12 to 1.
+
+**§38.** (a) Averages $[3, 5]$, half-differences $[1, 0]$; then average 4, half-difference −1: $[4 \mid -1 \mid 1, 0]$. Back: $4 + (-1) = 3$, $4 - (-1) = 5$, then $3 \pm 1$ and $5 \pm 0$. (b) Quantization. (c) `hard`, clearly: 25.3 dB against 17.2. Soft thresholding shrinks the big coefficients too, which eats into the steps.
+
+**§39.** (a) 5.8 ms. (b) $2.67 + 2.67 + 2.65 = 8.0$ ms. (c) Nothing, as long as the state is carried along.
+
+**§40.** (a) The frequency axis was built with half the true sample rate. (b) 620 Hz: it aliases to $1000 - 620 = 380$ and $1200 - 620 = 580$. (c) The average temperature dominates. Subtract the mean and plot in dB. (d) It looks like a convincing 10 Hz rhythm whose strength comes and goes. That's exactly what narrow-band noise looks like.
