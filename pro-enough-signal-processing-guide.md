@@ -2005,3 +2005,431 @@ A drift of 0.02 Hz, far smaller than you'd notice, already breaks the single fit
 Priya's note to the team says what she did (masked clicks, fitted and subtracted hum, band-passed 650–1,650 Hz, tone detection), what it said, how she knows (the checksum matched, closest call 11 dB), and what she can't promise (a checksum with 64 values passes garbage about once in 64 tries). That's four sentences. It's the difference between "the computer says" and evidence.
 
 > **Try It Yourself (10 mins):** (a) Work out Es/N0 for amplitude 0.12, hiss 0.3 and 640 samples, and confirm the table. (b) If each tone lasted 160 ms instead of 80, how many dB would you gain, and what would it cost? (c) Run `make(n_clicks=300)` through the chain. How does it cope?
+
+## Part 6: Out in the World
+
+### 34. Modulation: Giving a Signal a Ride
+
+Your voice occupies roughly 100 to 8,000 Hz. An antenna for those frequencies would be kilometers long, and everyone in town would be talking over each other. So radio shifts each signal up to its own high-frequency slot and shifts it back at the other end. The high-frequency tone doing the carrying is the **carrier**, and putting information onto it is **modulation**.
+
+#### AM: Change the Size
+**Amplitude modulation** multiplies the carrier by the message:
+
+$$
+s(t) = \big[1 + m\,x(t)\big]\cos(2\pi f_c t)
+$$
+
+Multiplying two cosines gives their sum and difference frequencies. So a 1 kHz tone on a 100 kHz carrier makes lines at 99, 100 and 101 kHz: the carrier and two **sidebands**, mirror images holding the same information. An AM signal is twice as wide as its message.
+
+To receive it, take the envelope (Section 26). That's so easy that a diode and a capacitor can do it. If $m$ is more than 1, the envelope folds over and distorts.
+
+#### FM: Change the Speed
+**Frequency modulation** leaves the size alone and lets the message push the frequency up and down:
+
+$$
+s(t) = \cos\!\left(2\pi f_c t + 2\pi f_\Delta \int_0^t x(\tau)\,d\tau\right)
+$$
+
+$f_\Delta$ is the **deviation**, how far a full-scale message pushes. The width needed is about $2(f_\Delta + f_{\max})$, known as **Carson's rule**. Broadcast FM in the US deviates up to 75 kHz, which is why stations are 200 kHz apart. What does that extra width buy? Noise mostly changes a signal's *size*, and an FM receiver doesn't care about size.
+
+To receive it, measure the instantaneous frequency. Here are both, over the same noisy air:
+
+```python
+import numpy as np
+from scipy import signal
+
+fs = 200_000
+t = np.arange(fs // 10) / fs
+msg = np.sin(2*np.pi*400*t) * 0.6 + np.sin(2*np.pi*900*t) * 0.3
+rng = np.random.default_rng(8)
+fc, dev = 50_000, 12_000
+
+am = (1 + msg) * np.cos(2*np.pi*fc*t)
+am *= np.sqrt(0.5 / np.mean(am**2))                          # same power as the FM signal
+fm = np.cos(2*np.pi*fc*t + 2*np.pi*dev*np.cumsum(msg)/fs)
+audio = signal.butter(6, 2000, fs=fs, output="sos")
+
+def quality(got):
+    got = signal.sosfiltfilt(audio, got - got.mean())[2000:-2000]
+    ref = msg[2000:-2000]
+    got *= (got @ ref) / (got @ got)                         # best-fit volume
+    return 10 * np.log10(np.mean(ref**2) / np.mean((got - ref)**2))
+
+for noise in (0.05, 0.3, 1.0):
+    n = rng.normal(0, noise, t.size)
+    out = []
+    for s, half in ((am, 2_500), (fm, 14_000)):              # receiver filter fits each signal
+        bp = signal.butter(4, [fc - half, fc + half], "bandpass", fs=fs, output="sos")
+        z = signal.hilbert(signal.sosfiltfilt(bp, s + n))
+        out.append(quality(np.abs(z) if s is am else np.gradient(np.unwrap(np.angle(z)))))
+    print(f"noise {noise:4.2f}: AM {out[0]:5.1f} dB, FM {out[1]:5.1f} dB")
+```
+```text
+noise 0.05: AM  33.2 dB, FM  41.1 dB
+noise 0.30: AM  17.3 dB, FM  36.8 dB
+noise 1.00: AM   7.6 dB, FM   9.0 dB
+```
+
+FM wins clearly while the signal is decent, then collapses when the noise gets strong. That's the **threshold effect**. You've heard it if you've driven out of range of an FM station: fine, fine, crackle, gone. AM just gets steadily worse.
+
+> **Try It Yourself (5 mins):** (a) A 10 kHz-wide message is sent by AM. How wide is the signal? (b) By Carson's rule, how wide is FM with 5 kHz deviation and a 3 kHz message? (c) In the code, set `dev` to 3,000 and `half` to 4,500. What happens to FM's advantage?
+
+### 35. QPSK, and a Software Radio in Outline
+
+Digital radio sends numbers by choosing the carrier's phase, amplitude or frequency from a short menu. Each choice is a **symbol**.
+
+#### I and Q
+Any narrow signal around a carrier can be written with two slow signals, $I$ and $Q$:
+
+$$
+s(t) = I(t)\cos(2\pi f_c t) - Q(t)\sin(2\pi f_c t)
+$$
+
+Combine them as one complex number, $I + jQ$, and you have Section 7's phasor, moving slowly instead of spinning. That's **complex baseband**, and it's how all software radios think. Multiplying by $e^{-j2\pi f_c t}$ and low-pass filtering brings any channel down to zero, ready to work on at a low sample rate. Complex signals have no mirror image, so a tone 5 kHz above the carrier and one 5 kHz below are plainly different.
+
+#### Four Arrows
+**QPSK** (quadrature phase-shift keying) uses four phases, 45°, 135°, 225° and 315°. Each symbol carries two bits. Plot received symbols as dots and you get a **constellation**.
+
+![Received QPSK symbols as dots in the I-Q plane. Left: at 12 dB the four clusters are tight and separate. Right: at 4 dB the clusters are broad and some points cross into a neighbor's quadrant, drawn as crosses.](figures/fig13_qpsk.svg)
+
+*Figure 18. The same transmission with less and more noise. Crosses are symbols that landed in the wrong quadrant.*
+
+Neighboring arrows differ by one bit only (**Gray coding**), so the most likely mistake costs one bit, not two. The bit error rate follows a formula, and a simulation agrees:
+
+```python
+import numpy as np
+from math import erfc, sqrt
+
+rng = np.random.default_rng(0)
+bits = rng.integers(0, 2, (500_000, 2))
+sym = ((1 - 2*bits[:, 0]) + 1j * (1 - 2*bits[:, 1])) / np.sqrt(2)      # unit energy, Gray coded
+
+for db in (4, 7, 9):                                                  # energy per bit / N0
+    n0 = 1 / (2 * 10**(db / 10))
+    rx = sym + np.sqrt(n0 / 2) * (rng.normal(size=len(sym)) + 1j * rng.normal(size=len(sym)))
+    got = np.stack([rx.real < 0, rx.imag < 0], axis=1)
+    print(f"{db} dB: measured {np.mean(got != bits):.2e}, theory {0.5 * erfc(sqrt(10**(db / 10))):.2e}")
+```
+```text
+4 dB: measured 1.26e-02, theory 1.25e-02
+7 dB: measured 7.25e-04, theory 7.73e-04
+9 dB: measured 3.30e-05, theory 3.36e-05
+```
+
+Real receivers have three more chores that this toy skips. They must match the transmitter's exact frequency and phase, or the constellation spins. They must find the middle of each symbol. And they shape pulses, usually with a root-raised-cosine filter at both ends (a matched pair), to limit bandwidth without smearing symbols into each other.
+
+#### A Software-Defined Radio
+A **software-defined radio (SDR)** digitizes a chunk of spectrum and leaves the rest to code. The cheap way in is an **RTL-SDR** dongle, a repurposed TV receiver at roughly \$35 to \$50 (check current pricing). Typical models tune from about 24 to 1,766 MHz, deliver 8-bit I/Q samples and handle about 2.5 million samples per second reliably. It only receives. It cannot transmit.
+
+```mermaid
+flowchart LR
+  A["Antenna"] --> B["Tuner"]
+  B --> C["I/Q samples"]
+  C --> D["Shift to 0 Hz"]
+  D --> E["Low-pass, decimate"]
+  E --> F["Angle, differentiate"]
+  F --> G["Low-pass, decimate"]
+  G --> H["Speaker"]
+```
+
+*Figure 19. A software FM receiver. Every block after the tuner is a section of this guide.*
+
+In the US, NOAA Weather Radio is a great first target: continuous, public, and on seven frequencies from 162.400 to 162.550 MHz. For software, **GNU Radio** lets you wire up blocks graphically. The stable series is 3.10, and version 4.0 was at release-candidate stage in late 2026. The free online book *PySDR* does it all in Python.
+
+> [!WARNING]
+> **Receive lawfully.** Listening to broadcasts, weather, amateur radio and similar public signals is generally fine in the US. Intercepting cell calls or other private or encrypted communications isn't, and federal law also restricts *divulging* or using certain radio messages you weren't meant to receive. Rules differ by state and by country (some require a license even to listen), so check yours. Transmitting is another matter and usually needs a license: *The "Pro Enough" Guide to Ham Radio & Emergency Communications* shows the way in.
+
+> **Try It Yourself (8 mins):** (a) How many bits per symbol would 16 points carry? What do you give up? (b) QPSK at 1 million symbols per second: what's the bit rate? (c) No radio needed: write the first three blocks after the tuner for the FM signal in Section 34, using `np.exp`, `firwin` and slicing.
+
+### 36. Images Are Signals Too
+
+An image is a signal that varies with position, not time. Two directions, same mathematics. Frequency becomes **spatial frequency**: smooth skies are low, fine fabric is high.
+
+#### 2D Convolution
+The impulse response becomes a small grid, the **kernel**. Slide it over the image, multiply and add:
+
+| Kernel | Does | In signal terms |
+| :--- | :--- | :--- |
+| All $\frac19$ (3×3) | Blur | Low-pass, with ugly side lobes |
+| Gaussian | Smooth blur | Low-pass, well behaved |
+| $\begin{pmatrix}0&-1&0\\-1&5&-1\\0&-1&0\end{pmatrix}$ | Sharpen | Boosts highs |
+| $\begin{pmatrix}-1&0&1\\-2&0&2\\-1&0&1\end{pmatrix}$ (Sobel) | Finds vertical edges | Difference across, smooth along |
+
+The sharpening kernel is worth taking apart. It equals the original plus (original minus its neighbors), so it adds back an exaggerated copy of the detail. The kernel sums to 1, so flat areas keep their brightness. The Sobel kernel sums to 0, so flat areas turn black.
+
+These little kernels are also what a **convolutional neural network** learns. Instead of a person choosing the nine numbers, training does.
+
+#### Separable Means Cheap
+A Gaussian blur of size 31×31 needs 961 multiplications per pixel. But a 2D Gaussian is a horizontal one followed by a vertical one, so two passes of 31 do the same job with 62.
+
+```python
+import numpy as np
+from scipy import ndimage, signal
+
+yy, xx = np.mgrid[0:128, 0:128]
+img = np.where((xx - 64)**2 + (yy - 64)**2 < 40**2, 200.0, 50.0)      # a bright disk
+rng = np.random.default_rng(0)
+noisy = img + rng.normal(0, 20, img.shape)
+specks = rng.random(img.shape) < 0.05
+noisy[specks] = 255                                                   # 5% white specks
+
+g = np.exp(-np.arange(-4, 5)**2 / (2 * 1.2**2)); g /= g.sum()
+two_d = signal.convolve2d(noisy, np.outer(g, g), mode="same", boundary="symm")
+passes = ndimage.convolve1d(ndimage.convolve1d(noisy, g, axis=0), g, axis=1)
+print("separable matches full 2D:", np.allclose(two_d, passes))
+
+err = lambda a: np.sqrt(np.mean((a - img)**2))
+print(f"RMS error: noisy {err(noisy):.1f}, Gaussian {err(passes):.1f}, "
+      f"median 3x3 {err(ndimage.median_filter(noisy, 3)):.1f}, "
+      f"median then Gaussian {err(ndimage.convolve1d(ndimage.convolve1d(ndimage.median_filter(noisy, 3), g, axis=0), g, axis=1)):.1f}")
+```
+```text
+separable matches full 2D: True
+RMS error: noisy 42.9, Gaussian 16.7, median 3x3 10.3, median then Gaussian 11.3
+```
+
+Specks are clicks, and the median throws them out. Hiss-like grain is what averaging is for. Spikes first, as Priya did. But notice that smoothing after the median made the error slightly *worse* here, because blurring the disk's sharp edge cost more than the grain it removed. Edges are high frequencies too, so noise reduction always trades grain for sharpness.
+
+#### Aliasing, in Plaid
+Shrink a photo of a striped shirt by keeping every fourth pixel and you get swirling false patterns, called **moiré**. It's Section 5 in two dimensions, and the cure is the same: blur first, then discard. Good resizing tools do that. A surprising number of quick scripts don't.
+
+> [!TIP]
+> **Blur and resize in linear light if accuracy matters.** Pixel values in ordinary files are gamma-encoded, not proportional to light, so averaging them darkens fine bright detail.
+
+> **Try It Yourself (8 mins):** (a) Apply the sharpen kernel by hand to a pixel of 100 whose four neighbors are all 100, then to one of 100 with neighbors of 80. (b) Is the 3×3 box blur separable? Into what? (c) What does the kernel $[-1, 1]$ do to a row of pixels, and which signal operation is it?
+
+### 37. How a JPEG Works
+
+JPEG, published as a standard in 1992, still carries much of the world's photography. It's a tour of this whole guide in one file format.
+
+#### The Pipeline
+
+```mermaid
+flowchart LR
+  A["Split brightness and color"] --> B["Shrink the color"]
+  B --> C["8×8 blocks"]
+  C --> D["DCT"]
+  D --> E["Divide and round"]
+  E --> F["Pack the zeros"]
+```
+
+*Figure 20. JPEG's six moves. Only two of them lose anything on purpose: shrinking the color, and rounding.*
+
+Eyes resolve brightness in more detail than color, so color is usually stored at half resolution. Then each 8×8 block goes through the **discrete cosine transform (DCT)**, published by Nasir Ahmed, T. Natarajan and K. R. Rao in 1974.
+
+#### Why the DCT and Not the FFT?
+The DFT assumes a block repeats, so a block that's dark on the left and light on the right has a violent jump at the seam, and jumps splash energy into every frequency. The DCT behaves as if the block were *mirrored* at its edges. No jump, less splash. It also uses real numbers only.
+
+For smooth picture content, nearly all the energy lands in a few low-frequency coefficients. That's **energy compaction**, and it's what makes compression possible. The DCT itself compresses nothing: 64 numbers in, 64 out.
+
+#### The Loss Happens Here
+Each coefficient is divided by an entry in a **quantization table** and rounded. The entries are small for low frequencies, where eyes are sensitive, and large for high ones. Most of the high ones round to zero, and long runs of zeros pack beautifully. Let's do it to a block, using the example brightness table printed in the standard's Annex K:
+
+```python
+import numpy as np
+from scipy.fft import dctn, idctn
+
+Q = np.array([[16, 11, 10, 16, 24, 40, 51, 61], [12, 12, 14, 19, 26, 58, 60, 55],
+              [14, 13, 16, 24, 40, 57, 69, 56], [14, 17, 22, 29, 51, 87, 80, 62],
+              [18, 22, 37, 56, 68, 109, 103, 77], [24, 35, 55, 64, 81, 104, 113, 92],
+              [49, 64, 78, 87, 103, 121, 120, 101], [72, 92, 95, 98, 112, 100, 103, 99]])
+
+y, x = np.mgrid[0:8, 0:8]
+smooth = 90 + 8 * x + 5 * y                              # a gentle ramp, like sky
+edge = np.where(x + y > 7, 220, 40)                      # a hard diagonal, like text
+for name, block in (("smooth", smooth), ("edge", edge)):
+    c = dctn(block - 128.0, norm="ortho")
+    q = np.round(c / Q)                                  # this line is the lossy part
+    back = np.clip(np.round(idctn(q * Q, norm="ortho") + 128), 0, 255)
+    print(f"{name:6s}: {np.count_nonzero(q):2d} of 64 survive, "
+          f"worst pixel error {np.abs(back - block).max():.0f}, first row {q[0].astype(int).tolist()}")
+```
+```text
+smooth:  5 of 64 survive, worst pixel error 3, first row [4, -13, 0, -1, 0, 0, 0, 0]
+edge  : 22 of 64 survive, worst pixel error 30, first row [-5, -37, 0, -3, 0, 0, 0, 0]
+```
+
+Five numbers describe the ramp. The hard edge needs many more *and* comes out worse: its missing high frequencies leave ripples around it. That's Gibbs from Section 9, and it's why screenshots with text look dirty as JPEGs. Use PNG for those, which is lossless.
+
+![Three versions of a synthetic test image, a disk, stripes and a ramp: original, moderate compression and heavy compression. The heavy version shows visible 8 by 8 blocks and ripples around the disk.](figures/fig14_jpeg.png)
+
+*Figure 21. The same steps applied to a whole synthetic image, with the table multiplied by 1 and by 8. Heavy rounding exposes the block grid and rings around edges.*
+
+The quality slider in your photo app simply scales that table. And because the loss is rounding, **re-saving a JPEG repeatedly loses a little more** whenever the settings or the block grid differ. Edit from the original.
+
+> **Try It Yourself (8 mins):** (a) A DCT coefficient of −83 meets a table entry of 24. What's stored, what comes back, and how big is the error? (b) An 8×8 block is all the same gray, 148. Which coefficients are nonzero, and what's the DC value? (With the orthonormal DCT it's 8 times the average, after subtracting 128.) (c) A phone sensor makes 12 million pixels at 3 bytes each. How many megabytes is that, and what's the ratio to a 3 MB file?
+
+### 38. Wavelets, and Compression in One Page
+
+#### Wavelets in Outline
+The STFT makes you choose one block length for everything. But signals tend to have long-lived low notes and brief high-pitched events. **Wavelets** adapt: long windows for low frequencies, short ones for high.
+
+The simplest was described by Alfred Haar around 1910. Replace each pair of samples with its (scaled) sum and difference. The sums are a half-length, blurrier copy. The differences are the lost detail. Then do it again to the sums:
+
+- Start: $[8, 6, 3, 3]$
+- Averages $[7, 3]$, half-differences $[1, 0]$
+- Again on $[7, 3]$: average $5$, half-difference $2$
+- Result: $[5 \mid 2 \mid 1, 0]$, and you can undo every step.
+
+In filter terms, each stage is a low-pass and a high-pass, both decimated by two: a **filter bank**. The aliasing that decimation causes in one half exactly cancels against the other when you reassemble. In 1988 Ingrid Daubechies published families with smoother shapes, and they're the ones you'll actually use.
+
+The killer application is **denoising**. A clean signal concentrates in a few big wavelet coefficients, while white noise spreads evenly over all of them. So shrink the small ones to zero and transform back:
+
+```python
+import numpy as np
+import pywt
+from scipy import signal
+
+n = 2048
+starts = [0, 200, 270, 510, 820, 920, 1330, 1640]               # a machine switching states
+levels = [0, 1.2, -0.4, 0.8, -0.8, 1.0, 0.0, 0.6]
+clean = np.repeat(levels, np.diff(starts + [n]))
+x = clean + np.random.default_rng(6).normal(0, 0.2, n)
+
+c = pywt.wavedec(x, "haar", level=6)
+sigma = np.median(np.abs(c[-1])) / 0.6745                       # noise level from finest detail
+limit = sigma * np.sqrt(2 * np.log(n))
+y = pywt.waverec([c[0]] + [pywt.threshold(d, limit, "hard") for d in c[1:]], "haar")
+
+snr = lambda z: 10 * np.log10(np.mean(clean**2) / np.mean((z - clean)**2))
+best = max(snr(signal.sosfiltfilt(signal.butter(2, fc, output="sos"), x))
+           for fc in np.geomspace(0.002, 0.3, 60))
+print(f"noisy {snr(x):.1f} dB | best low-pass of 60 tried {best:.1f} dB | wavelets {snr(y):.1f} dB")
+```
+```text
+noisy 10.7 dB | best low-pass of 60 tried 17.5 dB | wavelets 25.3 dB
+```
+
+It beats even the best low-pass, picked with knowledge of the truth, because it can keep the sharp edges while smoothing the flats. We picked a friendly case, though. Haar wavelets are made of steps and so is this signal. On smooth signals a plain low-pass is just as good. Choose a wavelet that resembles what you're looking for.
+
+The JPEG 2000 image format is built on wavelets, and so is the format the FBI adopted for fingerprint scans, because 8×8 blocks would have broken up the ridges.
+
+#### Compression in Outline
+Nearly all media compression is three ideas in a row:
+
+1. **Predict or transform**, so most numbers become small. JPEG uses the DCT. Lossless audio (FLAC) predicts each sample from earlier ones and stores the small errors. Video predicts blocks from the previous frame. MP3, AAC and Opus use an overlapped cousin of the DCT called the **MDCT**, whose blocks blend so there's no visible or audible grid.
+2. **Quantize**, spending bits where people notice. This is the only step that must lose anything, and lossless formats skip it. Audio codecs exploit **masking**: a loud tone hides quieter ones near it in frequency, so noise can be tucked underneath.
+3. **Entropy code**, giving common values short codes and rare ones long codes. Huffman and arithmetic coding live here, and nothing is lost.
+
+If you remember one thing, make it this: **transforms make data compressible, rounding makes it smaller, entropy coding collects the winnings.**
+
+> **Try It Yourself (8 mins):** (a) Do the Haar steps on $[4, 2, 5, 5]$, then rebuild the original. (b) Which step makes FLAC lossless and MP3 not? (c) In the code, change `"hard"` to `"soft"`. Which does better here?
+
+### 39. Real-Time: Buffers, State and Latency
+
+Everything so far could take its time. Live processing can't. If the next block of audio isn't ready when the converter asks for it, listeners hear a click, called an **underrun** or dropout. In real time, a late answer is a wrong answer.
+
+#### Blocks and the Budget
+Audio arrives in blocks of, say, 128 samples. At 48 kHz, that's one every 2.67 ms, and *all* of your work must fit in that time, every time. The average doesn't matter. The worst case does. So the code in an audio callback follows strict rules: no memory allocation, no file access, no waiting for locks, no printing. Anything that might occasionally take a long time will eventually take a long time.
+
+#### Latency Adds Up
+
+| Source | Delay | Example at 48 kHz |
+| :--- | :--- | :--- |
+| Input block | $B/f_s$ | 128 → 2.7 ms |
+| Output block | $B/f_s$ | 128 → 2.7 ms |
+| Linear-phase FIR, $N$ taps | $(N-1)/(2f_s)$ | 511 → 5.3 ms |
+| FFT processing, block $M$ | about $M/f_s$ | 1,024 → 21.3 ms |
+| Converters, drivers | Varies | Often 1–5 ms |
+
+Musicians start to notice somewhere around 10 ms, though it varies with the person and the instrument. For comparison, sound takes about 3 ms to travel one meter, so a guitarist three meters from an amplifier lives with 9 ms already.
+
+#### Remember Where You Were
+The most common beginner bug in live filters is treating each block as a fresh start. A filter has memory. Throw it away at each boundary and you make a little glitch, hundreds of times a second. SciPy's `zi` argument carries the memory across:
+
+```python
+import numpy as np
+from scipy import signal
+
+fs, B = 48_000, 128
+x = np.sin(2 * np.pi * 440 * np.arange(fs // 4) / fs)
+sos = signal.butter(4, 1000, fs=fs, output="sos")
+whole = signal.sosfilt(sos, x)
+
+state = np.zeros((sos.shape[0], 2))
+right, wrong = [], []
+for i in range(0, len(x), B):
+    y, state = signal.sosfilt(sos, x[i:i+B], zi=state)       # keep the memory
+    right.append(y)
+    wrong.append(signal.sosfilt(sos, x[i:i+B]))              # forget it
+print("with state:   ", np.allclose(np.concatenate(right), whole))
+print(f"without state: worst error {np.abs(np.concatenate(wrong) - whole).max():.2f} "
+      f"on a signal of peak 1, {fs / B:.0f} glitches per second")
+```
+```text
+with state:    True
+without state: worst error 1.00 on a signal of peak 1, 375 glitches per second
+```
+
+For FIR filters in blocks, the matching trick is **overlap-add** (add each block's leftover tail into the next) or **overlap-save**. Both also let you use the FFT for long filters without wrap-around.
+
+#### Ring Buffers
+Between a producer and a consumer that run at different moments sits a **ring buffer**: a fixed array where the write position chases the read position in a circle. Fixed size, no allocation. If the writer laps the reader, you've lost data. If the reader catches the writer, you've run dry. Bigger buffers are safer and slower to respond. That's the whole tuning problem.
+
+Python is fine for designing filters but a poor place to run them live, since its housekeeping can pause at bad moments. The usual path is to design in Python, export the coefficients, and run them in C, C++, Rust or Swift. *The "Pro Enough" Guide to C* and *The "Pro Enough" Guide to Embedded Electronics* cover the landing spots.
+
+#### Smoothing While Tracking
+One live filter gets its own guide. If you have a *model* of how something moves plus noisy measurements of it, a **Kalman filter** blends the two optimally and updates with every sample. *The "Pro Enough" Guide to Robotics & Control Systems* builds one from scratch.
+
+> **Try It Yourself (8 mins):** (a) At 44.1 kHz with 256-sample blocks, how long do you have for each block? (b) Add up the latency of 128-sample input and output blocks and a 255-tap linear-phase FIR at 48 kHz. (c) In the code, what would you change if the block size varied from call to call?
+
+### 40. My Spectrum Looks Wrong, Now What?
+
+You plotted a spectrum and it isn't what you expected. Good, that's what plots are for. Don't start changing settings at random. Work through this in order.
+
+#### Step 1: Feed It Something You Know
+Replace your data with a synthetic sine: known frequency, known amplitude, same sample rate, same length, same code. If the plot is wrong for *that*, the bug is in your code. If it's right, the surprise is in your data. This one test splits the problem in half, and it takes a minute.
+
+```mermaid
+flowchart TD
+  A["Spectrum looks wrong"] --> B{"Right for a known sine?"}
+  B -- "No" --> C["Fix the code: axis, scaling, window"]
+  B -- "Yes" --> D{"Does the peak move when you change the sample rate?"}
+  D -- "Yes" --> E["Aliasing: filter before sampling"]
+  D -- "No" --> F{"Present with the sensor covered or unplugged?"}
+  F -- "Yes" --> G["Hum or electronics noise"]
+  F -- "No" --> H["Probably real. Investigate"]
+```
+
+*Figure 22. Three questions that settle most arguments with a spectrum.*
+
+#### Step 2: Match the Symptom
+
+| What you see | Likely cause | What to do |
+| :--- | :--- | :--- |
+| Every frequency off by the same factor | Wrong `fs`, or hertz mixed with fraction-of-Nyquist | Print `fs`. Pass `fs=` to every SciPy call |
+| Mirror image in the top half | You plotted a full `fft` of real data | Use `rfft` and `rfftfreq` |
+| Huge spike at zero | The signal has an offset (DC) | Subtract the mean first |
+| Broad skirts around each peak | Leakage | Window with Hann |
+| Peak amplitude is half what you expect | Forgot the factor of 2 for the negative twin | Multiply by $2/N$, or by 2/sum(window) |
+| Peak reads up to 36% low (15% with Hann) | The tone falls between bins | Flat-top window, or zero pad |
+| Two tones show as one lump | Too little time recorded | Record longer. Zero padding won't help |
+| Peaks where nothing should be | Aliasing, clipping harmonics or real interference | Change `fs`: true tones stay put, aliases move |
+| Lines at 50/60 Hz and multiples | Mains pickup | Shorten and shield cables, check grounds, then Section 30 |
+| Lines at multiples of a strong tone | Clipping or other nonlinearity | Turn the level down and see if they fall faster than the tone |
+| Grass that never gets smoother | One long FFT of noise | Welch |
+| Noise floor drops when you use longer FFTs | Not a bug, just narrower bins | Plot a density (per Hz) |
+| Everything looks flat and featureless | Linear scale, one big peak | Plot in dB |
+| Wideband haze that comes and goes | Clicks or dropped samples | Look at the time plot, zoomed in |
+
+#### Step 3: Suspect the Clock
+A surprising number of "signal" problems are timestamp problems. Sensor libraries drop samples, operating systems batch them, and wireless links lose packets. The FFT assumes perfectly even spacing. So check: `np.diff(timestamps)` should be nearly constant. If it isn't, interpolate onto an even grid, or use a method meant for uneven sampling, such as the Lomb–Scargle periodogram (`scipy.signal.lombscargle`).
+
+#### When the Filter's the Problem
+
+| Symptom | Likely cause |
+| :--- | :--- |
+| Output is `nan` or astronomically large | Unstable: use `output="sos"`, and check for `nan` in the input |
+| Output is late | Normal filter delay. Shift it, or use `sosfiltfilt` offline |
+| A big wobble at the start | Filter starting from zero. Remove the mean, or pass a starting state (`sosfilt_zi`) |
+| Ripples around sharp edges | Cutoff too steep. Try Bessel, a lower order or a gentler transition |
+| Clicks at a regular rate | Block state thrown away (Section 39) |
+| Filter does nothing | Cutoff in the wrong units |
+
+> [!CAUTION]
+> **Don't filter until it looks right.** With enough filtering, pure noise shows convincing waves, because narrow-band noise *looks like* a wobbling sine. Before you believe a rhythm that appeared after filtering, run pure random noise through the same steps and compare.
+
+#### The Four Sanity Checks
+Before you show anyone a result: (1) does the energy match in both domains (Parseval)? (2) does the axis make sense at one known frequency? (3) does the effect survive a different window or block length? (4) does it vanish when the signal is absent? Four yeses, and you're not just pro enough, you're ahead of a good share of published plots.
+
+> **Try It Yourself (10 mins):** Diagnose these. (a) A 100 Hz test tone shows up at 50 Hz. (b) A fan's spectrum at $f_s = 1{,}000$ Hz has a peak at 380 Hz. At $f_s = 1{,}200$ Hz it has moved to 580 Hz. What's the true frequency, if it's below 1 kHz? (c) A temperature log has one giant spike at 0 Hz and nothing else visible. (d) Run white noise through a 9–11 Hz band-pass filter and plot it. Would you have believed it?
