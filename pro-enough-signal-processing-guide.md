@@ -1378,21 +1378,22 @@ t = np.arange(400) / fs
 pulse = np.sin(2*np.pi*15*t) * np.exp(-((t - 0.2) / 0.05)**2)
 rng = np.random.default_rng(7)
 
+single = 10 * np.log10(np.mean(pulse**2))        # one trial's SNR, since noise power is 1
 for repeats in (1, 16, 256):
     trials = pulse + rng.normal(0, 1.0, (repeats, t.size))
     avg = trials.mean(axis=0)
     snr = 10 * np.log10(np.mean(pulse**2) / np.mean((avg - pulse)**2))
     late = np.mean([np.roll(tr, rng.integers(-15, 16)) for tr in trials], axis=0)
-    print(f"{repeats:4d} repeats: SNR {snr:5.1f} dB (theory {-9.0 + 10*np.log10(repeats):5.1f}), "
+    print(f"{repeats:4d} repeats: SNR {snr:5.1f} dB (theory {single + 10*np.log10(repeats):5.1f}), "
           f"peak {avg.max():.2f}, with sloppy timing {late.max():.2f}")
 ```
 ```text
-   1 repeats: SNR -10.4 dB (theory  -9.0), peak 2.26, with sloppy timing 2.26
-  16 repeats: SNR   1.3 dB (theory   3.0), peak 1.34, with sloppy timing 1.11
- 256 repeats: SNR  12.6 dB (theory  15.1), peak 0.91, with sloppy timing 0.64
+   1 repeats: SNR -10.4 dB (theory -11.1), peak 2.26, with sloppy timing 2.26
+  16 repeats: SNR   1.3 dB (theory   1.0), peak 1.34, with sloppy timing 1.11
+ 256 repeats: SNR  12.6 dB (theory  13.0), peak 0.91, with sloppy timing 0.64
 ```
 
-Two lessons. The gain matches theory. And averaging demands **alignment**: with triggers that wobble by up to 15 ms either way, the pulse smears and its peak shrinks, however many repeats you add.
+The pulse's true peak is about 0.93, so the single trial's 2.26 is pure noise. Two lessons. The gain tracks theory to within the luck of the draw. And averaging demands **alignment**: with triggers that wobble by up to 15 ms either way, the pulse smears and its peak shrinks, however many repeats you add.
 
 #### Oversampling
 Averaging neighbors works too. Sample 4 times faster than you need, filter, decimate, and you've gained 6 dB, or one extra bit, provided the noise is white and at least about one step in size. (That's dither, showing up for work without being asked.)
@@ -1491,18 +1492,17 @@ for name, s in shapes.items():
     x = rng.normal(0, sigma, 16_000)
     x[where:where + n] += s
     mf = np.correlate(x, s, mode="valid") / (sigma * np.sqrt(np.sum(s**2)))   # noise RMS = 1
-    clean = np.abs(np.correlate(np.pad(s, 400), s, mode="valid"))
-    width = np.sum(np.abs(signal.hilbert(clean)) > 0) and np.sum(clean > 0.5 * clean.max())
-    print(f"{name:13s} input SNR {10*np.log10(np.mean(s**2)/sigma**2):.1f} dB; "
-          f"peak {np.abs(mf).max():.1f} sigma at {np.argmax(np.abs(mf)) - where:+d} samples; "
-          f"{width} offsets above half height")
+    alone = np.abs(np.correlate(np.pad(s, 400), s, mode="valid"))    # noise-free, near the peak
+    print(f"{name} input SNR {10*np.log10(np.mean(s**2)/sigma**2):.1f} dB; "
+          f"peak {np.abs(mf).max():.1f} sigma, {np.argmax(np.abs(mf)) - where:+d} samples off; "
+          f"{np.sum(alone > 0.5 * alone.max())} offsets above half height")
 ```
 ```text
-200 ms tone   input SNR -9.0 dB; peak 13.6 sigma at -28 samples; 601 offsets above half height
-200 ms chirp  input SNR -9.0 dB; peak 14.7 sigma at +0 samples; 7 offsets above half height
+200 ms tone input SNR -9.0 dB; peak 13.6 sigma, -28 samples off; 601 offsets above half height
+200 ms chirp input SNR -9.0 dB; peak 14.7 sigma, +0 samples off; 7 offsets above half height
 ```
 
-Each sample's signal power is 9 dB *below* the noise. After the filter, the peak stands about 14 standard deviations tall.
+Each sample's signal power is 9 dB *below* the noise. After the filter, the peak stands about 14 standard deviations tall, as the formula predicts ($\sqrt{800}/2 = 14.1$). Both shapes are detected equally well, but the tone's arrival time is off by 28 samples because its peak is broad. The chirp's is exact.
 
 #### Setting the Threshold
 Noise alone also makes bumps, and over many offsets some get large. With $\sigma$-scaled output, a 5σ bump from Gaussian noise is less than a one-in-a-million event per offset. So 5 or 6σ is a sensible first threshold, and you should then test it on recordings with no signal in them. The **false alarm rate** is part of the result: "we detected it" means little without "and here's how often we detect nothing."
@@ -1627,3 +1627,381 @@ It works beautifully for **one component at a time**. The "instantaneous frequen
 People use this to demodulate radio (Section 34), measure how fast vibrations die out, and find failing bearings. A damaged bearing clicks regularly, and each click makes the metal ring at a high frequency. The spectrum of the *raw* vibration shows the ringing. The spectrum of its *envelope* shows the click rate, which identifies the damaged part.
 
 > **Try It Yourself (8 mins):** (a) What's the analytic signal of $5\sin(\omega n)$, and what's its envelope? (b) Predict the envelope of the sum of two equal tones at 500 and 504 Hz, then check it. What do we call that effect in music? (c) Add noise at RMS 0.1 to the example. Which suffers more, the envelope or the frequency? What would you do first?
+
+## Part 5: The Message in the Hum
+
+### 27. The Mission
+
+Priya looks after instruments at a small water utility. One remote pump station is so old that its controller reports trouble by playing coded tones down a phone line, and a recorder in the control room captures them. This morning there's a new recording. It's eight seconds of roaring hum, hiss and crackle. Somewhere inside is a message. The pump station is an hour's drive away, and she'd like to know whether to bring a wrench or a generator.
+
+*(Everything here is invented: the station, the tone code and the recording. The recording comes from a script, `code/message_make.py`, which keeps a clean copy of every ingredient. That gives us something Priya doesn't have, the truth to check against.)*
+
+#### What She Knows About the Code
+There's one laminated page in a binder:
+
+| Item | Value |
+| :--- | :--- |
+| Sample rate of the recorder | 8,000 Hz |
+| Preamble | 200 ms chirp, 700 to 1,600 Hz |
+| Tones | Eight: 800, 900, ... 1,500 Hz, standing for the digits 0–7 |
+| Tone length | 80 ms (640 samples), 5 ms fades at each end |
+| Characters | Two tones each, so $8 \times 8 = 64$ possible characters |
+| Ending | One extra character, a **checksum** of all the others |
+
+Sending data as a choice between several tones is called **MFSK** (multiple frequency-shift keying). It's slow and very robust, and radio amateurs still use modern relatives of it for talking around the world on tiny amounts of power.
+
+Notice that 80 ms is a well-chosen number. The FFT bin width for 80 ms is $1/0.08 = 12.5$ Hz, and 100 Hz spacing is exactly 8 bins. Each tone completes a whole number of cycles in its slot, so it lands on the zeros of all the others. Tones like that are called **orthogonal**: apart from the short fades, they don't leak into each other at all.
+
+#### The Plan
+
+```mermaid
+flowchart LR
+  A["Look"] --> B["Find clicks"]
+  B --> C["Fit and subtract hum"]
+  C --> D["Band-pass"]
+  D --> E["Find the chirp"]
+  E --> F["Measure tones"]
+  F --> G["Check"]
+```
+
+*Figure 15. The processing chain. The order matters, and Section 30 shows why.*
+
+Make the recording and follow along:
+
+```bash
+cd code
+uv run --no-project --with numpy --with scipy python message_make.py    # writes out/recording.wav
+uv run --no-project --with numpy --with scipy python message_clean.py   # the finished chain
+```
+
+Before any processing, how bad is it?
+
+```python
+import numpy as np
+import sp
+from message_make import make
+
+d = make()                                       # a dict: the recording and every ingredient
+b = d["body"]                                    # where the message really is
+level = sp.rms(d["clean"][b])
+for part in ("hum", "rumble", "clicks", "hiss"):
+    print(f"{part:7s} is {sp.db_amp(sp.rms(d[part]) / level):5.1f} dB relative to the message")
+print(f"overall SNR: {sp.snr_db(d['clean'][b], d['recording'][b]):.1f} dB")
+```
+```text
+hum     is  21.1 dB relative to the message
+rumble  is  11.1 dB relative to the message
+clicks  is   8.4 dB relative to the message
+hiss    is   5.3 dB relative to the message
+overall SNR: -21.9 dB
+```
+
+The hum alone carries over a hundred times the message's power. If you plotted the waveform, you wouldn't see the message at all.
+
+> **Try It Yourself (5 mins):** (a) How long does a message of 37 characters take, including preamble and checksum? (b) If the tones were only 5 Hz apart, how long would each one need to be to stay orthogonal?
+
+### 28. Look Before You Touch
+
+The strongest temptation in signal processing is to start filtering immediately. Resist it. Ten minutes of looking tells you what to filter, and often saves you from destroying the evidence.
+
+Priya makes two pictures: a Welch spectrum of the whole thing and a spectrogram.
+
+![Two spectrograms from 0 to 4 kHz. Before: horizontal hum lines across the lower half and vertical click lines everywhere, with no message visible. After: the hum lines and clicks are gone and a staircase of short tones between 800 and 1,500 Hz is visible, starting with a rising chirp.](figures/fig11_before_after.svg)
+
+*Figure 16. The recording before cleaning (top) and after (bottom). The bottom one is where we're heading.*
+
+In the top picture she can identify three of the villains by shape alone:
+
+- **Horizontal lines, evenly spaced:** steady tones at multiples of one frequency. Mains hum.
+- **Vertical lines, floor to ceiling:** something very brief that contains every frequency. Clicks.
+- **An even haze everywhere:** broadband hiss, plus a brighter band at the very bottom, which is low rumble.
+
+Numbers back up the picture:
+
+```python
+import numpy as np
+from scipy import signal
+from message_make import FS, make
+
+x = make()["recording"]
+f, P = signal.welch(x, FS, nperseg=8000, average="median")    # 1 Hz bins, click-resistant
+dB = 10 * np.log10(P)
+peaks, _ = signal.find_peaks(dB, prominence=15)
+print("lines at", f[peaks][:12].astype(int), "... Hz")
+print(f"floor at 3.5 kHz: {np.median(dB[(f > 3300) & (f < 3700)]):.0f} dB per Hz")
+
+robust = np.median(np.abs(x - np.median(x))) / 0.6745
+print(f"RMS {x.std():.2f}, robust spread {robust:.2f}, biggest sample {np.abs(x).max():.1f}")
+```
+```text
+lines at [ 60 120 180 240 300 360 420 480 540 600 660 720] ... Hz
+floor at 3.5 kHz: -50 dB per Hz
+RMS 1.01, robust spread 1.06, biggest sample 10.3
+```
+
+Lines at 60 Hz and its multiples: this is a 60 Hz country. The odd multiples are stronger, which hints at a waveform that's symmetric above and below zero, as you'd expect from a magnetic core being pushed hard both ways. The largest sample is several times the typical spread, which is the fingerprint of clicks.
+
+Now the uncomfortable discovery. The message uses 800 to 1,500 Hz, and the hum has lines at 840, 900, 960 and so on up to 1,500. **Three of them, at 900, 1,200 and 1,500 Hz, sit almost exactly on the message's own tones.** A filter that removes those lines may remove the message too. This is why you look first.
+
+> [!TIP]
+> **Keep the original file untouched, and write down every step.** Better still, make the whole chain a script. When someone asks "what did you do to this recording?", the script is the answer.
+
+> **Try It Yourself (5 mins):** (a) A colleague in Europe sends a similar recording. Which of the eight tones would its hum (50 Hz and multiples) hit? (b) Why does the code use `average="median"`? Change it to `"mean"` and compare the floor.
+
+### 29. Finding the Clicks
+
+Clicks go first, because they contaminate everything after them. One click that's 50 times taller than the message will ring through any filter you apply, spreading its damage over time.
+
+#### Look Where Only Clicks Live
+Finding a click by its height in the raw recording is hard, because the hum is nearly as tall. So change the view. Above 2,500 Hz there's no message, hardly any hum, only steady hiss, while a click fills every frequency. High-pass there and clicks stick out like fence posts.
+
+The threshold needs care. The obvious choice, "six standard deviations," has a flaw: the clicks themselves inflate the standard deviation. Use the **median** absolute value instead, which ignores rare giants. For Gaussian noise, dividing it by 0.6745 gives the usual $\sigma$.
+
+```python
+import numpy as np
+from scipy import signal
+from message_make import FS, make
+
+d = make()
+x = d["recording"]
+hp = signal.firwin(65, 2500, fs=FS, pass_zero=False)
+env = np.abs(np.convolve(x, hp, mode="same"))
+sigma = np.median(env) / 0.6745
+print(f"ordinary std {env.std():.3f}, robust sigma {sigma:.3f}")
+
+bad = env > 6 * sigma
+bad = np.convolve(bad, np.ones(25), mode="same") > 0.5        # widen by 12 samples each side
+runs = np.sum(np.diff(bad.astype(int)) == 1)
+truly = np.abs(d["clicks"]) > 0.3
+print(f"{runs} damaged stretches, {bad.mean():.1%} of the recording")
+print(f"caught {np.mean(bad[truly]):.1%} of the badly damaged samples")
+```
+```text
+ordinary std 0.136, robust sigma 0.094
+58 damaged stretches, 3.3% of the recording
+caught 100.0% of the badly damaged samples
+```
+
+There were 60 clicks, and a few overlap. The mask covers the samples that matter and costs about 3% of the recording.
+
+#### Mark, Don't Mend (Yet)
+What goes in the holes? The textbook answer is to interpolate across the gap. But the gaps are 5 ms long, and the hum swings a long way in 5 ms, so a straight line across would be a new kind of damage.
+
+Priya does something lazier and better. She keeps the **mask**, a list of which samples to distrust, and postpones the decision. The next step fits the hum using good samples only. Once the hum is known, she can subtract it everywhere, including in the holes, and set what remains there to zero. Losing 3% of a tone barely dents its energy.
+
+> [!NOTE]
+> **A mask beats a repair whenever later steps can use one.** Repairs invent data. Masks admit you don't have it.
+
+For audio that people will listen to, you do need a repair, since silence in the holes is audible. Good restoration tools predict the missing samples from the sound on both sides.
+
+> **Try It Yourself (8 mins):** (a) Lower the threshold from 6 to 3 sigma. What happens to the fraction masked, and why is that bad? (b) For pure Gaussian noise, about what fraction of samples exceed $3\sigma$ in absolute value? How many in 65,000 samples?
+
+### 30. Taking Out the Hum
+
+There are two ways to remove a steady tone. Everyone reaches for the first. The second is often better.
+
+#### Way 1: Notch Filters
+Put a notch (Section 19) at 60 Hz and at each multiple. The dilemma is width. A wide notch at 900 Hz eats part of every "1" in the message. A narrow one rings for a long time, and never quite centers on the hum if the hum isn't at *exactly* 60 Hz.
+
+#### Way 2: Model It and Subtract
+The hum isn't a frequency band, it's a specific waveform: a sum of sines at multiples of one frequency $f_0$. So estimate that waveform and take it away. For a given $f_0$, each harmonic is $a\cos + b\sin$, and finding the best $a$'s and $b$'s is ordinary **least squares** *(The "Pro Enough" Guide to Linear Algebra, §24)*. With 25 harmonics that's 50 unknowns and about 63,000 good samples to pin them down.
+
+Only $f_0$ itself is awkward. Mains frequency wanders slightly, and a tiny error matters: being wrong by 0.03 Hz puts the 20th harmonic off by 0.6 Hz, which over 8 seconds is nearly five whole cycles of drift. So search for the $f_0$ that leaves the least behind.
+
+```python
+import numpy as np
+import sp
+from scipy import signal
+from message_clean import bandpass, decode, find_clicks, find_hum_frequency, fit_hum
+from message_make import FS, make
+
+d = make()
+x, b, N = d["recording"], d["body"], len(d["digits"])
+bad = find_clicks(x)
+
+def report(name, y):
+    y = bandpass(np.where(bad, 0, y))
+    wrong = np.sum(decode(y, N)["digits"] != d["digits"])
+    print(f"{name:16s} SNR {sp.snr_db(d['clean'][b], y[b]):5.1f} dB, wrong tones: {wrong} of {N}")
+
+for q in (30, 200):
+    y = x
+    for k in range(1, 26):
+        y = signal.lfilter(*signal.iirnotch(60 * k, q, fs=FS), y)
+    report(f"notches, Q={q}", y)
+
+f0 = find_hum_frequency(x, ~bad)
+hum, _ = fit_hum(x, ~bad, f0)
+report("fit and subtract", x - hum)
+print(f"f0 = {f0:.3f} Hz; hum reduced by {-sp.db_amp(sp.rms(hum - d['hum']) / sp.rms(d['hum'])):.0f} dB")
+```
+```text
+notches, Q=30    SNR   0.7 dB, wrong tones: 16 of 76
+notches, Q=200   SNR  -1.3 dB, wrong tones: 4 of 76
+fit and subtract SNR   0.4 dB, wrong tones: 0 of 76
+f0 = 60.027 Hz; hum reduced by 34 dB
+```
+
+Stare at that for a moment, because it's the most important result in this Part. **The wide notches score the best SNR and lose the message.** SNR averages over everything. The notches scrubbed the band nicely and, along the way, scooped out the tones at 900, 1,200 and 1,500 Hz. Measured as a whole it looks like progress. For the job at hand it's a failure.
+
+The number you optimize has to be the number you care about. Priya cares about tones decoded.
+
+#### Why the Order Matters
+What if she'd skipped the click mask and fitted the hum to everything? Least squares hates large errors, so clicks pull hard on the fit. And filtering before de-clicking smears each click over the length of the filter. The general rule: **remove rare, large, brief things first, then steady things, then filter.** Nonlinear repairs come before linear filters.
+
+> **Try It Yourself (8 mins):** (a) Notches at 60 Hz multiples: which digits of the message suffer most, and why does digit 0 (800 Hz) get off lightly? (b) Show the "five whole cycles" claim: how many cycles does a 0.6 Hz error drift in 8.1 seconds? (c) Why does fitting for 8 seconds barely touch the message's own 900 Hz tones? (Think about bin width.)
+
+### 31. Narrowing the Band
+
+What's left is the message, hiss and rumble. The message lives between 700 and 1,600 Hz. Everything else is dead weight, so a band-pass filter is an easy win.
+
+#### Choosing the Filter
+Run down Section 18's chart. The recording is a file, not a live stream, so delay is no problem. The tones' timing matters, so she wants equal delay at all frequencies. That's a linear-phase FIR, with its known delay taken out.
+
+Edges go at 650 and 1,650 Hz, leaving 50 Hz of slack so the chirp and the outer tones aren't trimmed. Section 17's formula says about how many taps: rejecting by 50 dB over roughly 130 Hz takes $50/(22 \times 130/8000) \approx 140$. She rounds up to 201, because it's a file and nobody's waiting.
+
+```python
+import numpy as np
+import sp
+from scipy import signal
+from message_clean import bandpass, find_clicks, find_hum_frequency, fit_hum
+from message_make import FS, make
+
+h = signal.firwin(201, [650, 1650], fs=FS, pass_zero=False)
+f, H = signal.freqz(h, worN=[60, 500, 650, 800, 1500, 1650, 1800], fs=FS)
+print("gain, dB:", dict(zip(f.astype(int).tolist(), np.round(20 * np.log10(np.abs(H)), 1).tolist())))
+
+d = make()
+x, b = d["recording"], d["body"]
+bad = find_clicks(x)
+y = np.where(bad, 0, x - fit_hum(x, ~bad, find_hum_frequency(x, ~bad))[0])
+steps = {"raw": x, "hum and clicks out": y, "band-passed": bandpass(y)}
+for name, z in steps.items():
+    print(f"{name:19s} SNR {sp.snr_db(d['clean'][b], z[b]):6.1f} dB")
+```
+```text
+gain, dB: {60: -82.9, 500: -61.5, 650: -6.0, 800: -0.0, 1500: -0.0, 1650: -6.0, 1800: -57.2}
+raw                 SNR  -21.9 dB
+hum and clicks out  SNR  -12.0 dB
+band-passed         SNR    0.4 dB
+```
+
+From −21.9 dB to about 0 dB: signal and remaining noise are now equally strong. That's an improvement of over 22 dB, more than a hundredfold in power. The predicted gain on the hiss alone is $10\log_{10}(4000/1000) = 6$ dB. The rest of this step's gain comes from the rumble, which was nearly all below the band.
+
+#### Is 0 dB Any Good?
+It sounds poor. In a phone call it would be unpleasant. But the noise that's left is spread over 1,000 Hz, and each tone needs only a slot 12.5 Hz wide. The decoder will gain that factor back by listening for 80 ms at one frequency. We don't need the recording to be *nice*. We need the tones to be *distinguishable*, and those are different targets.
+
+This is also where a beginner over-processes. Tempting next steps include a noise gate, a "denoise" plug-in, or a spectral subtraction pass. Each makes the plot prettier and each is nonlinear, with the power to erase a weak tone or invent one. **If the next stage is a well-designed detector, hand it honest noise.**
+
+> **Try It Yourself (8 mins):** (a) How many samples of delay does a 201-tap linear-phase FIR have, and where did it go in the code? (`mode="same"` is the clue.) (b) Tighten the edges to 780 and 1,520 Hz. What happens to SNR? What could go wrong with the preamble?
+
+### 32. Finding the Start and Reading the Tones
+
+Now for the payoff. Two jobs remain: find where the message begins, to within a few samples, and decide which tone fills each 80 ms slot.
+
+#### Where Does It Start?
+The binder says every message opens with a known chirp. That's a job for the matched filter of Section 24: correlate with a copy and take the highest peak.
+
+#### Which Tone Is It?
+For each slot, measure the power at each of the eight frequencies and pick the largest. We don't need a whole FFT for eight numbers, so this is Goertzel's moment. We don't know the tones' phase either, so we use power, which ignores phase.
+
+```python
+import numpy as np
+import sp
+from message_clean import clean, decode_digits, find_start
+from message_make import FS, SYMBOL, TONES, make, preamble
+
+d = make()
+y, info = clean(d["recording"])
+start, ratio = find_start(y)
+print(f"chirp found at sample {start} (truth: {d['start']}), {ratio:.1f}x the next-highest peak")
+
+first = start + len(preamble())
+digits, margins = [], []
+for s in range(first, first + SYMBOL * len(d["digits"]), SYMBOL):
+    p = np.array([sp.goertzel_power(y[s:s + SYMBOL], f, FS) for f in TONES])
+    digits.append(int(p.argmax()))
+    margins.append(10 * np.log10(np.sort(p)[-1] / np.sort(p)[-2]))
+
+text, ok = decode_digits(digits)
+print("digits:", "".join(map(str, digits)))
+print("text:  ", text)
+print("checksum", "OK" if ok else "BAD", f"| closest call: {min(margins):.1f} dB")
+```
+```text
+chirp found at sample 6693 (truth: 6693), 3.2x the next-highest peak
+digits: 2025152000360006011114050445002601142605001720051645002305160400011405304532
+text:   PUMP 3 FAILED. VALVE OPEN. SEND ALEX.
+checksum OK | closest call: 11.1 dB
+```
+
+![A heat map with 76 time slots across and eight tone frequencies up. In each column one cell is much brighter than the rest, and a small open circle marks the true tone. Every circle sits on a bright cell.](figures/fig12_tones.svg)
+
+*Figure 17. What the decoder sees: the power at each tone in each slot. Brighter is stronger, and open circles mark the truth.*
+
+There it is. **PUMP 3 FAILED. VALVE OPEN. SEND ALEX.** Priya phones Alex.
+
+The decoder never needed the recording to be clean. In the closest call of all 76 decisions, the winning tone still had more than ten times the power of the runner-up.
+
+#### How Do You Tell the End?
+We cheated slightly by telling the decoder how many tones to expect. In real life you'd keep reading until the winning tone's margin collapses, or put the length in the message. Real protocols do the second.
+
+> **Try It Yourself (8 mins):** (a) Decode the digit pairs `20 25 15 20` by hand: the character list starts with a space, then A to Z, then 0–9. (b) Shift `first` by 320 samples (half a slot). What happens to the text? How far can you shift before errors begin?
+
+### 33. Trust, But Verify: How It Breaks
+
+A demo that works once is an anecdote. Before Priya recommends the script to anyone, she wants to know how much noise it tolerates, whether that's as good as it could be, and what kills it.
+
+#### Compared with Theory
+For orthogonal tones in white noise, the error rate has an exact formula, a function of one number: **Es/N0**, the energy of one symbol divided by the noise density. In our units it's $A^2 N/(4\sigma^2)$, with $N = 640$ samples. The script `message_sweep.py` checks a simulated ideal decoder against the formula, then runs the *whole* chain on 20 fresh recordings at each hiss level:
+
+```text
+Es/N0   theory  simulated
+  4 dB  0.4060  0.4080
+  6 dB  0.2355  0.2354
+  8 dB  0.0913  0.0894
+ 10 dB  0.0178  0.0189
+
+full chain, 20 recordings each
+ hiss  Es/N0   tone errors  ideal    checksum OK
+ 0.15  20.1 dB    0.0000    0.0000   20/20
+ 0.30  14.1 dB    0.0000    0.0000   20/20
+ 0.40  11.6 dB    0.0099    0.0023   10/20
+ 0.50   9.6 dB    0.0480    0.0255   2/20
+ 0.60   8.1 dB    0.1842    0.0879   0/20
+```
+
+The theory and the ideal simulation agree, so the detector is right. The full chain is worse than ideal, by roughly 1 to 2 dB. Some of that is the price of masked samples, tone fades and imperfect hum removal. At the noisiest setting, occasionally missing the chirp costs a whole message at once. A gap you can explain is a healthy result. If the chain had *beaten* theory, we'd be hunting for a bug.
+
+Look at how suddenly it fails. At 14 dB it's perfect, at 10 dB it's nearly useless. Digital systems have cliffs, not slopes. Priya's recording (hiss 0.15) has about 8 dB to spare.
+
+#### What Kills It: Drifting Hum
+The hum model assumes one frequency for eight seconds. Real mains frequency wanders. Let it drift by a fiftieth of a hertz and watch:
+
+```python
+import numpy as np
+from message_clean import clean, decode
+from message_make import make
+
+for drift in (0.0, 0.02, 0.1, 0.4):
+    d = make(drift=drift)
+    row = []
+    for drifting in (False, True):
+        y, _ = clean(d["recording"], drifting)
+        r = decode(y, len(d["digits"]))
+        row.append(f"{np.sum(r['digits'] != d['digits']):2d} wrong")
+    print(f"drift {drift:4.2f} Hz: one fit {row[0]}, one-second fits {row[1]}")
+```
+```text
+drift 0.00 Hz: one fit  0 wrong, one-second fits  0 wrong
+drift 0.02 Hz: one fit  7 wrong, one-second fits  0 wrong
+drift 0.10 Hz: one fit 50 wrong, one-second fits  0 wrong
+drift 0.40 Hz: one fit 53 wrong, one-second fits  0 wrong
+```
+
+A drift of 0.02 Hz, far smaller than you'd notice, already breaks the single fit. At the 20th harmonic it becomes 0.4 Hz, and the subtraction goes out of step. The repair is to fit in overlapping one-second blocks and crossfade between them (`fit_hum_drifting`). Shorter blocks follow faster drift but start to eat the message, because a one-second fit can absorb anything within about 1 Hz of a harmonic. Same trade-off, new costume.
+
+#### The One-Paragraph Report
+Priya's note to the team says what she did (masked clicks, fitted and subtracted hum, band-passed 650–1,650 Hz, tone detection), what it said, how she knows (the checksum matched, closest call 11 dB), and what she can't promise (a checksum with 64 values passes garbage about once in 64 tries). That's four sentences. It's the difference between "the computer says" and evidence.
+
+> **Try It Yourself (10 mins):** (a) Work out Es/N0 for amplitude 0.12, hiss 0.3 and 640 samples, and confirm the table. (b) If each tone lasted 160 ms instead of 80, how many dB would you gain, and what would it cost? (c) Run `make(n_clicks=300)` through the chain. How does it cope?
