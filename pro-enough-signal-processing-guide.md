@@ -42,13 +42,10 @@ Almost every modern system that does these has the same shape:
 
 ```mermaid
 flowchart LR
-  W["World"] --> S["Sensor"]
-  S --> AA["Anti-alias filter"]
+  S["Sensor"] --> AA["Anti-alias filter"]
   AA --> ADC["ADC"]
   ADC --> DSP["Your code"]
-  DSP --> DAC["DAC"]
-  DAC --> R["Smoothing filter"]
-  R --> O["Speaker, screen, antenna"]
+  DSP --> DAC["DAC and smoothing filter"]
 ```
 
 *Figure 1. The classic digital signal chain. Many systems stop after "Your code," because the answer is a number, not a sound.*
@@ -280,7 +277,7 @@ true +0.5516   rebuilt +0.5512
 The tiny leftover error comes from stopping at 4,001 samples, because a true sinc goes on forever. Real DACs use a hold-and-smooth scheme that does the same job closely enough.
 
 > [!CAUTION]
-> **"Digital audio is stair-steps" is a myth.** The steps you see in an editor are a drawing choice. The signal that leaves a properly built DAC is a smooth curve, and it's the original one, minus whatever was above Nyquist.
+> **"Digital audio is stair-steps" is a myth.** The steps you see in an editor are a drawing choice. The signal that leaves a properly built DAC is a smooth curve, and it's the original one, minus whatever was above Nyquist and plus a little rounding noise (next section).
 
 > **Try It Yourself (5 mins):** You sample at 48 kHz. Where do 25 kHz, 47 kHz and 100 kHz tones appear? Then a harder one: a wheel with one white spot turns 23 times a second and is filmed at 24 frames per second. What do you see, and in which direction?
 
@@ -1039,7 +1036,7 @@ A high-pass is "everything minus the low-pass": negate the taps and add 1 to the
 An **infinite impulse response (IIR)** filter feeds its own past outputs back in. A single poke echoes around forever, at least in theory. The reward is efficiency: a handful of multiplications can do what takes an FIR filter dozens or hundreds.
 
 #### The Simplest One, by Hand
-The one-pole low-pass is the most used filter on Earth. You may know it as the exponential moving average:
+The one-pole low-pass may be the most used filter on Earth. You may already know it as the exponential moving average:
 
 $$
 y[n] = \alpha\,x[n] + (1-\alpha)\,y[n-1]
@@ -1088,14 +1085,15 @@ for taps in range(41, 121, 2):
     f, H = signal.freqz(h, worN=4000, fs=fs)
     H = np.abs(H)
     if H[f >= fstop].max() < 10**(-stop / 20) and abs(H[f <= fpass] - 1).max() < 0.0115:
-        print(f"FIR (remez)  {taps} taps: {taps} multiplications ({(taps + 1) // 2} if symmetry is used)")
+        print(f"FIR (remez)  {taps} taps: {taps} multiplications, "
+              f"or {(taps + 1) // 2} using symmetry")
         break
 ```
 ```text
 Butterworth  order 26: about 65 multiplications per sample
 Chebyshev I  order 11: about 30 multiplications per sample
 Elliptic     order  6: about 15 multiplications per sample
-FIR (remez)  63 taps: 63 multiplications (32 if symmetry is used)
+FIR (remez)  63 taps: 63 multiplications, or 32 using symmetry
 ```
 
 | | FIR | IIR |
@@ -1108,11 +1106,11 @@ FIR (remez)  63 taps: 63 multiplications (32 if symmetry is used)
 
 ```mermaid
 flowchart TD
-  A["Need a filter"] --> B{"Processing a file, all data available?"}
+  A["Need a filter"] --> B(["Processing a file, all data available?"])
   B -- "Yes" --> C["Either kind, run zero-phase"]
-  B -- "No, live" --> D{"Must the waveform keep its shape?"}
+  B -- "No, live" --> D(["Must the waveform keep its shape?"])
   D -- "Yes" --> E["Linear-phase FIR"]
-  D -- "No" --> F{"Tight on compute or delay?"}
+  D -- "No" --> F(["Tight on compute or delay?"])
   F -- "Yes" --> G["IIR, as biquads"]
   F -- "No" --> E
 ```
@@ -1195,7 +1193,8 @@ for order in (4, 8, 12):
     with np.errstate(all="ignore"):
         big = np.max(np.abs(signal.lfilter(b, a, x)))
     print(f"order {order:2d}: largest pole {np.abs(np.roots(a)).max():.4f}, "
-          f"one fraction peaks at {big:.3g}, sections peak at {np.abs(signal.sosfilt(sos, x)).max():.3g}")
+          f"one fraction peaks at {big:.3g}, "
+          f"sections peak at {np.abs(signal.sosfilt(sos, x)).max():.3g}")
 ```
 ```text
 order  4: largest pole 0.9900, one fraction peaks at 0.272, sections peak at 0.272
@@ -1254,7 +1253,8 @@ for name, y in outs.items():
     print(f"{name:13s} peak at {t[np.argmax(y)]:.3f} s, height {y.max():.2f}")
 
 w, H = signal.freqz_sos(sos, worN=[20], fs=fs)
-print(f"gain at 20 Hz: one pass {20*np.log10(abs(H[0])):.1f} dB, two passes {40*np.log10(abs(H[0])):.1f} dB")
+one = 20 * np.log10(abs(H[0]))
+print(f"gain at 20 Hz: one pass {one:.1f} dB, two passes {2 * one:.1f} dB")
 ```
 ```text
 IIR forward   peak at 1.024 s, height 0.92
@@ -1384,7 +1384,8 @@ for repeats in (1, 16, 256):
     avg = trials.mean(axis=0)
     snr = 10 * np.log10(np.mean(pulse**2) / np.mean((avg - pulse)**2))
     late = np.mean([np.roll(tr, rng.integers(-15, 16)) for tr in trials], axis=0)
-    print(f"{repeats:4d} repeats: SNR {snr:5.1f} dB (theory {single + 10*np.log10(repeats):5.1f}), "
+    theory = single + 10 * np.log10(repeats)
+    print(f"{repeats:4d} repeats: SNR {snr:5.1f} dB (theory {theory:5.1f}), "
           f"peak {avg.max():.2f}, with sloppy timing {late.max():.2f}")
 ```
 ```text
@@ -1656,15 +1657,13 @@ Notice that 80 ms is a well-chosen number. The FFT bin width for 80 ms is $1/0.0
 
 ```mermaid
 flowchart LR
-  A["Look"] --> B["Find clicks"]
-  B --> C["Fit and subtract hum"]
+  B["Mask clicks"] --> C["Subtract hum"]
   C --> D["Band-pass"]
-  D --> E["Find the chirp"]
-  E --> F["Measure tones"]
-  F --> G["Check"]
+  D --> E["Find chirp"]
+  E --> F["Read tones"]
 ```
 
-*Figure 15. The processing chain. The order matters, and Section 30 shows why.*
+*Figure 15. The processing chain, with a look before it and a check after it. The order matters, and Section 30 shows why.*
 
 Make the recording and follow along:
 
@@ -1804,7 +1803,7 @@ There are two ways to remove a steady tone. Everyone reaches for the first. The 
 Put a notch (Section 19) at 60 Hz and at each multiple. The dilemma is width. A wide notch at 900 Hz eats part of every "1" in the message. A narrow one rings for a long time, and never quite centers on the hum if the hum isn't at *exactly* 60 Hz.
 
 #### Way 2: Model It and Subtract
-The hum isn't a frequency band, it's a specific waveform: a sum of sines at multiples of one frequency $f_0$. So estimate that waveform and take it away. For a given $f_0$, each harmonic is $a\cos + b\sin$, and finding the best $a$'s and $b$'s is ordinary **least squares** *(The "Pro Enough" Guide to Linear Algebra, §24)*. With 25 harmonics that's 50 unknowns and about 63,000 good samples to pin them down.
+The hum isn't a frequency band, it's a specific waveform: a sum of sines at multiples of one frequency $f_0$. So estimate that waveform and take it away. For a given $f_0$, each harmonic is $a\cos + b\sin$, and finding the best amplitudes is ordinary **least squares** *(The "Pro Enough" Guide to Linear Algebra, §24)*. With 25 harmonics that's 50 unknowns and about 63,000 good samples to pin them down.
 
 Only $f_0$ itself is awkward. Mains frequency wanders slightly, and a tiny error matters: being wrong by 0.03 Hz puts the 20th harmonic off by 0.6 Hz, which over 8 seconds is nearly five whole cycles of drift. So search for the $f_0$ that leaves the least behind.
 
@@ -1833,7 +1832,8 @@ for q in (30, 200):
 f0 = find_hum_frequency(x, ~bad)
 hum, _ = fit_hum(x, ~bad, f0)
 report("fit and subtract", x - hum)
-print(f"f0 = {f0:.3f} Hz; hum reduced by {-sp.db_amp(sp.rms(hum - d['hum']) / sp.rms(d['hum'])):.0f} dB")
+left = sp.db_amp(sp.rms(hum - d["hum"]) / sp.rms(d["hum"]))
+print(f"f0 = {f0:.3f} Hz; hum reduced by {-left:.0f} dB")
 ```
 ```text
 notches, Q=30    SNR   0.7 dB, wrong tones: 16 of 76
@@ -1869,7 +1869,7 @@ from message_make import FS, make
 
 h = signal.firwin(201, [650, 1650], fs=FS, pass_zero=False)
 f, H = signal.freqz(h, worN=[60, 500, 650, 800, 1500, 1650, 1800], fs=FS)
-print("gain, dB:", dict(zip(f.astype(int).tolist(), np.round(20 * np.log10(np.abs(H)), 1).tolist())))
+print("gain, dB:", " ".join(f"{a:.0f}Hz:{g:.0f}" for a, g in zip(f, 20 * np.log10(np.abs(H)))))
 
 d = make()
 x, b = d["recording"], d["body"]
@@ -1880,7 +1880,7 @@ for name, z in steps.items():
     print(f"{name:19s} SNR {sp.snr_db(d['clean'][b], z[b]):6.1f} dB")
 ```
 ```text
-gain, dB: {60: -82.9, 500: -61.5, 650: -6.0, 800: -0.0, 1500: -0.0, 1650: -6.0, 1800: -57.2}
+gain, dB: 60Hz:-83 500Hz:-62 650Hz:-6 800Hz:-0 1500Hz:-0 1650Hz:-6 1800Hz:-57
 raw                 SNR  -21.9 dB
 hum and clicks out  SNR  -12.0 dB
 band-passed         SNR    0.4 dB
@@ -1967,8 +1967,8 @@ full chain, 20 recordings each
  0.15  20.1 dB    0.0000    0.0000   20/20
  0.30  14.1 dB    0.0000    0.0000   20/20
  0.40  11.6 dB    0.0099    0.0023   10/20
- 0.50   9.6 dB    0.0480    0.0255   2/20
- 0.60   8.1 dB    0.1842    0.0879   0/20
+ 0.50   9.6 dB    0.0493    0.0255   1/20
+ 0.60   8.1 dB    0.1888    0.0879   0/20
 ```
 
 The theory and the ideal simulation agree, so the detector is right. The full chain is worse than ideal, by roughly 1 to 2 dB. Some of that is the price of masked samples, tone fades and imperfect hum removal. At the noisiest setting, occasionally missing the chirp costs a whole message at once. A gap you can explain is a healthy result. If the chain had *beaten* theory, we'd be hunting for a bug.
@@ -2108,7 +2108,8 @@ for db in (4, 7, 9):                                                  # energy p
     n0 = 1 / (2 * 10**(db / 10))
     rx = sym + np.sqrt(n0 / 2) * (rng.normal(size=len(sym)) + 1j * rng.normal(size=len(sym)))
     got = np.stack([rx.real < 0, rx.imag < 0], axis=1)
-    print(f"{db} dB: measured {np.mean(got != bits):.2e}, theory {0.5 * erfc(sqrt(10**(db / 10))):.2e}")
+    theory = 0.5 * erfc(sqrt(10**(db / 10)))
+    print(f"{db} dB: measured {np.mean(got != bits):.2e}, theory {theory:.2e}")
 ```
 ```text
 4 dB: measured 1.26e-02, theory 1.25e-02
@@ -2123,16 +2124,13 @@ A **software-defined radio (SDR)** digitizes a chunk of spectrum and leaves the 
 
 ```mermaid
 flowchart LR
-  A["Antenna"] --> B["Tuner"]
-  B --> C["I/Q samples"]
-  C --> D["Shift to 0 Hz"]
+  B["Tuner gives I/Q"] --> D["Shift to 0 Hz"]
   D --> E["Low-pass, decimate"]
   E --> F["Angle, differentiate"]
   F --> G["Low-pass, decimate"]
-  G --> H["Speaker"]
 ```
 
-*Figure 19. A software FM receiver. Every block after the tuner is a section of this guide.*
+*Figure 19. A software FM receiver. What comes out is audio. Every block after the tuner is something from this guide.*
 
 In the US, NOAA Weather Radio is a great first target: continuous, public, and on seven frequencies from 162.400 to 162.550 MHz. For software, **GNU Radio** lets you wire up blocks graphically. The stable series is 3.10, and version 4.0 was at release-candidate stage in late 2026. The free online book *PySDR* does it all in Python.
 
@@ -2175,13 +2173,14 @@ noisy[specks] = 255                                                   # 5% white
 
 g = np.exp(-np.arange(-4, 5)**2 / (2 * 1.2**2)); g /= g.sum()
 two_d = signal.convolve2d(noisy, np.outer(g, g), mode="same", boundary="symm")
-passes = ndimage.convolve1d(ndimage.convolve1d(noisy, g, axis=0), g, axis=1)
+blur = lambda a: ndimage.convolve1d(ndimage.convolve1d(a, g, axis=0), g, axis=1)
+passes = blur(noisy)
+median = ndimage.median_filter(noisy, 3)
 print("separable matches full 2D:", np.allclose(two_d, passes))
 
 err = lambda a: np.sqrt(np.mean((a - img)**2))
 print(f"RMS error: noisy {err(noisy):.1f}, Gaussian {err(passes):.1f}, "
-      f"median 3x3 {err(ndimage.median_filter(noisy, 3)):.1f}, "
-      f"median then Gaussian {err(ndimage.convolve1d(ndimage.convolve1d(ndimage.median_filter(noisy, 3), g, axis=0), g, axis=1)):.1f}")
+      f"median 3x3 {err(median):.1f}, median then Gaussian {err(blur(median)):.1f}")
 ```
 ```text
 separable matches full 2D: True
@@ -2206,14 +2205,12 @@ JPEG, published as a standard in 1992, still carries much of the world's photogr
 
 ```mermaid
 flowchart LR
-  A["Split brightness and color"] --> B["Shrink the color"]
-  B --> C["8×8 blocks"]
-  C --> D["DCT"]
+  B["Shrink the color"] --> D["DCT on 8×8 blocks"]
   D --> E["Divide and round"]
   E --> F["Pack the zeros"]
 ```
 
-*Figure 20. JPEG's six moves. Only two of them lose anything on purpose: shrinking the color, and rounding.*
+*Figure 20. JPEG's main moves, after splitting the picture into brightness and color. Only two lose anything on purpose: shrinking the color, and rounding.*
 
 Eyes resolve brightness in more detail than color, so color is usually stored at half resolution. Then each 8×8 block goes through the **discrete cosine transform (DCT)**, published by Nasir Ahmed, T. Natarajan and K. R. Rao in 1974.
 
@@ -2242,7 +2239,8 @@ for name, block in (("smooth", smooth), ("edge", edge)):
     q = np.round(c / Q)                                  # this line is the lossy part
     back = np.clip(np.round(idctn(q * Q, norm="ortho") + 128), 0, 255)
     print(f"{name:6s}: {np.count_nonzero(q):2d} of 64 survive, "
-          f"worst pixel error {np.abs(back - block).max():.0f}, first row {q[0].astype(int).tolist()}")
+          f"worst pixel error {np.abs(back - block).max():.0f}, "
+          f"first row {q[0].astype(int).tolist()}")
 ```
 ```text
 smooth:  5 of 64 survive, worst pixel error 3, first row [4, -13, 0, -1, 0, 0, 0, 0]
@@ -2294,7 +2292,8 @@ y = pywt.waverec([c[0]] + [pywt.threshold(d, limit, "hard") for d in c[1:]], "ha
 snr = lambda z: 10 * np.log10(np.mean(clean**2) / np.mean((z - clean)**2))
 best = max(snr(signal.sosfiltfilt(signal.butter(2, fc, output="sos"), x))
            for fc in np.geomspace(0.002, 0.3, 60))
-print(f"noisy {snr(x):.1f} dB | best low-pass of 60 tried {best:.1f} dB | wavelets {snr(y):.1f} dB")
+print(f"noisy {snr(x):.1f} dB | best low-pass of 60 tried {best:.1f} dB | "
+      f"wavelets {snr(y):.1f} dB")
 ```
 ```text
 noisy 10.7 dB | best low-pass of 60 tried 17.5 dB | wavelets 25.3 dB
@@ -2382,11 +2381,11 @@ Replace your data with a synthetic sine: known frequency, known amplitude, same 
 
 ```mermaid
 flowchart TD
-  A["Spectrum looks wrong"] --> B{"Right for a known sine?"}
+  A["Spectrum looks wrong"] --> B(["Right for a known sine?"])
   B -- "No" --> C["Fix the code: axis, scaling, window"]
-  B -- "Yes" --> D{"Does the peak move when you change the sample rate?"}
+  B -- "Yes" --> D(["Does the peak move when you change the sample rate?"])
   D -- "Yes" --> E["Aliasing: filter before sampling"]
-  D -- "No" --> F{"Present with the sensor covered or unplugged?"}
+  D -- "No" --> F(["Present with the sensor covered or unplugged?"])
   F -- "Yes" --> G["Hum or electronics noise"]
   F -- "No" --> H["Probably real. Investigate"]
 ```
