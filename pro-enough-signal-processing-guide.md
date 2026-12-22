@@ -1,0 +1,1629 @@
+# The "Pro Enough" Guide to Signal Processing
+
+**By Sam Posten, ProEnough LLC** · [proenough.com](https://proenough.com) · Edition 1.0 (December 2026) · Free under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)
+
+Welcome! Your phone hears your voice across a noisy street. A \$40 radio dongle picks a weather broadcast out of thin air. A photo that should be 36 megabytes arrives as three. None of that is magic, and all of it is the same handful of ideas: measure something regularly, treat the measurements as a list of numbers, and do surprisingly simple arithmetic on the list.
+
+That's signal processing. It has a scary reputation, mostly because it's usually taught as two semesters of integrals before anyone filters anything. The working core is smaller than that. Most of it is *multiply, add, repeat*, plus one brilliant change of viewpoint that a French mathematician proposed while thinking about heat.
+
+**Pro enough** here means this. You can look at a recording's spectrum and say what's in it. You can pick a sample rate without inviting ghosts. You can design a filter for a reason, not by turning knobs until it sounds okay. You can find a signal that's buried in noise. And when a plot looks wrong, you know the usual suspects.
+
+Here's the route. **Part 1** covers signals, systems, sampling and the complex numbers that make everything easier. **Part 2** is convolution and Fourier, ending with an FFT you write yourself. **Part 3** designs filters. **Part 4** deals with noise and hidden signals. **Part 5** is one running project, *The Message in the Hum*: Priya gets a recording ruined by mains hum, hiss and clicks, and digs a coded message out of it. **Part 6** visits radio, images, compression and real-time code, and finishes with a playbook for spectra that look wrong.
+
+You'll want algebra, sines and cosines, and a little Python. Calculus helps in a few spots, but we'll say what each integral means in words. *The "Pro Enough" Guide to Trigonometry* covers Euler's formula and phasors gently if you're rusty.
+
+**What was and wasn't tested:** every Python block here was run, the output shown is real, and the from-scratch functions are checked against NumPy and SciPy by the tests in `code/`. All signals are synthetic. Nobody recorded or listened to anything, and no radio hardware was used, so claims about results are measurements, not opinions about sound.
+
+*Last updated: December 2026. The math is stable. Library versions, radio hardware prices and radio law move, so double-check those.*
+
+---
+
+## Part 1: Signals, Systems and Samples
+
+<style>p:has(> img:only-child) { break-after: avoid; } .mermaid-figure:has(+ p > em:first-child) { break-after: avoid; }</style>
+
+### 1. What Signal Processing Is (And the 90-Second History Lesson)
+
+#### One Idea, Many Costumes
+A **signal** is any quantity that varies with something else, usually time. Air pressure at a microphone. Voltage on a heart monitor. Brightness along a row of pixels, where the "something else" is position. **Signal processing** is everything we do to signals to pull out what matters and drop what doesn't.
+
+Look at how many jobs turn out to be the same job:
+
+| You want to... | Signal processing calls it | Section |
+| :--- | :--- | :--- |
+| Remove the hum from a recording | Filtering | 17–19, 30 |
+| Find which note is playing | Spectral analysis | 11–14 |
+| Find an echo buried in noise | Matched filtering | 24 |
+| Cancel a noise you can also measure separately | Adaptive filtering | 25 |
+| Fit more channels into the same air | Modulation | 34–35 |
+| Shrink a photo | Transform coding | 37 |
+
+Almost every modern system that does these has the same shape:
+
+```mermaid
+flowchart LR
+  W["World"] --> S["Sensor"]
+  S --> AA["Anti-alias filter"]
+  AA --> ADC["ADC"]
+  ADC --> DSP["Your code"]
+  DSP --> DAC["DAC"]
+  DAC --> R["Smoothing filter"]
+  R --> O["Speaker, screen, antenna"]
+```
+
+*Figure 1. The classic digital signal chain. Many systems stop after "Your code," because the answer is a number, not a sound.*
+
+The two converters are the borders. On the left side of the **ADC** (analog-to-digital converter) life is continuous. On the right it's a list of numbers. The **DAC** (digital-to-analog converter) goes back.
+
+#### The 90-Second Origin Story
+1. **1805, too early.** Carl Friedrich Gauss works out a fast way to compute what we'd now call a discrete Fourier transform, while interpolating asteroid orbits. He doesn't publish it. It surfaces after his death, in Latin, and nobody notices what it is for a very long time.
+2. **1807–1822, heat.** Joseph Fourier claims that a function can be built from sines and cosines, and uses it to solve heat flow. His reviewers doubt it. His book of 1822 wins the argument in practice, and mathematicians spend the rest of the century working out exactly when he was right.
+3. **1915–1949, sampling.** Edmund Whittaker, Harry Nyquist, Vladimir Kotelnikov and Claude Shannon each contribute a piece of the answer to "how many samples are enough?" Shannon's 1949 paper is the one engineers remember, though he called the idea common knowledge in his field.
+4. **1965, the fast Fourier transform.** James Cooley and John Tukey publish an algorithm that makes spectra cheap. Problems that were unthinkable become routine. Only later do historians spot that Gauss had been there 160 years before.
+5. **1978–1983, chips.** Texas Instruments ships the Speak & Spell, a toy that talks using a dedicated speech-synthesis chip. General-purpose digital signal processors follow in the early 1980s, and modems, CD players and phones follow those.
+6. **Today.** The arithmetic runs on everything from a coin-cell sensor to a graphics card. Neural networks now do some jobs that hand-designed filters used to do, usually after a spectrogram (Section 14) has prepared the input.
+
+> [!NOTE]
+> **Is this obsolete now that we have machine learning?** No. Learned models are fed by sampling, windowing, filtering and spectra, and they inherit every mistake made there. A model trained on aliased data learns aliases.
+
+> **Try It Yourself (3 mins):** Name three signals within arm's reach that aren't sound. For each, say what it varies with (time, position, something else), and guess how fast it changes: seconds, milliseconds or microseconds?
+
+### 2. Setting Up Your Signal Lab
+
+You need Python, two libraries and somewhere to plot. That's the whole lab, and it's free.
+
+| Tool | What it's for here |
+| :--- | :--- |
+| **NumPy** | Arrays, random noise, `np.fft` |
+| **SciPy** | `scipy.signal`, our professional second opinion |
+| **matplotlib** | Plots, because you should *look* at signals |
+| **PyWavelets** | Only for Section 38 |
+
+The quickest setup is **uv**, which fetches the libraries into a throwaway environment and leaves your system alone:
+
+```bash
+# One-off script:
+uv run --no-project --with numpy --with scipy --with matplotlib python my_script.py
+
+# Or a notebook, which is lovely for this subject:
+uv run --no-project --with jupyterlab --with numpy --with scipy --with matplotlib jupyter lab
+```
+
+The examples were run with Python 3.15, NumPy 2.5 and SciPy 1.18. Nothing here is exotic, so nearby versions should behave.
+
+This repo also has a `code/` folder. `sp.py` holds from-scratch versions of the tools you'll meet: an FFT, a biquad filter, a spectrum estimator and so on. `test_sp.py` checks each one against SciPy. The house rule of this guide is **write it once to understand it, then use the library version forever.**
+
+Here's a first signal: one second of a 440 Hz tone, sampled 8,000 times a second.
+
+```python
+import numpy as np
+
+fs = 8000                                  # samples per second
+t = np.arange(fs) / fs                     # one second of sample times
+x = 0.5 * np.sin(2 * np.pi * 440 * t)
+
+print("first samples:", np.round(x[:5], 3))
+print("samples per cycle:", round(fs / 440, 2))
+print("RMS level:", round(np.sqrt(np.mean(x**2)), 4))
+```
+```text
+first samples: [0.    0.169 0.319 0.43  0.491]
+samples per cycle: 18.18
+RMS level: 0.3536
+```
+
+Two habits to copy from this snippet. Build time as `np.arange(n) / fs`, not with `linspace`, which likes to include the endpoint and quietly shifts your sample rate. And keep `fs` in a variable forever. A list of numbers without its sample rate is like a map without a scale.
+
+> [!TIP]
+> **To save a signal you can play,** use `scipy.io.wavfile.write("tone.wav", fs, (x * 32767).astype(np.int16))`. Start with your volume low. Digital mistakes can be very loud.
+
+> **Try It Yourself (5 mins):** Run the snippet, then plot the first 100 samples with dots (`plt.plot(t[:100], x[:100], "o-")`). How many cycles do you see, and what should the number be?
+
+### 3. Signals: Size, Shape and Decibels
+
+Before processing a signal, you should be able to describe it. Three questions cover most of it: is it continuous or discrete, how big is it, and does it repeat?
+
+#### Continuous and Discrete
+We write $x(t)$ with round brackets for a continuous signal and $x[n]$ with square brackets for a list of samples, where $n$ is just an index. They're linked by the sample rate $f_s$:
+
+$$
+x[n] = x(n/f_s)
+$$
+
+A time of 0.25 s at 8,000 samples per second is index 2,000. Convert between the two in your head until it's boring.
+
+#### How Big Is It?
+The **peak** is the largest absolute value. The **RMS** (root mean square) is the level that matters for power:
+
+$$
+x_{\text{rms}} = \sqrt{\frac{1}{N}\sum_{n=0}^{N-1} x[n]^2}
+$$
+
+For a sine of amplitude $A$, the RMS is $A/\sqrt{2}$, about 0.707 of the peak. The square of the RMS is the **average power**. We say "power" even when no watts are involved, because for a voltage across a resistor it really is proportional to power.
+
+Signals that go on forever (a hum) have finite power. Signals that come and go (a click) have finite total **energy**, the sum of squares. This distinction feels fussy until Section 23, where it decides which units your spectrum has.
+
+#### Decibels Without Tears
+Signal levels span absurd ranges, so we use a logarithmic ratio, the **decibel (dB)**:
+
+$$
+\text{dB} = 10\log_{10}\frac{P_1}{P_2} = 20\log_{10}\frac{A_1}{A_2}
+$$
+
+It's 10 for powers and 20 for amplitudes. They're the same decibel: power goes as amplitude squared, and the log turns the square into a factor of two.
+
+| Change | Amplitude ratio | Power ratio |
+| :--- | :--- | :--- |
+| +20 dB | 10 | 100 |
+| +6 dB | about 2 | about 4 |
+| +3 dB | about 1.41 | about 2 |
+| 0 dB | 1 | 1 |
+| −20 dB | 0.1 | 0.01 |
+| −60 dB | 0.001 | 0.000001 |
+
+Decibels turn multiplication into addition. A filter that removes 40 dB followed by an amplifier that adds 26 dB is −14 dB, with no calculator needed.
+
+**Worked example.** A tone with amplitude 0.2 sits in noise with RMS 0.05. The tone's RMS is $0.2/\sqrt2 = 0.141$, so the **signal-to-noise ratio (SNR)** is $20\log_{10}(0.141/0.05) = 9.0$ dB. The classic mistake is to compare the tone's *peak* with the noise's *RMS*, which flatters you by 3 dB.
+
+> [!IMPORTANT]
+> **A decibel is a ratio, so it needs a reference.** "The signal is −20 dB" means nothing until you say relative to what. Full scale? Dry air at the threshold of hearing? The other signal? Letters after dB (dBFS, dBm, dB SPL) name the reference.
+
+> **Try It Yourself (5 mins):** (a) An amplifier has a gain of 34 dB. What's the amplitude ratio? (Use 40 − 6.) (b) Two unrelated noises, each with RMS 0.1, are added. What's the RMS of the sum? (c) Check (b) with `np.random.default_rng(0).normal(0, 0.1, 100_000)` twice.
+
+### 4. Systems: Linear, Time-Invariant and Wonderful
+
+A **system** is anything that takes a signal in and gives a signal out: a filter, an amplifier, a room, a guitar pedal. Most of this guide is about one especially cooperative kind, and it's worth knowing exactly what earns it the title.
+
+#### Two Promises
+A system is **linear** if it treats sums and scalings honestly. Feed it $a\,x_1 + b\,x_2$ and out comes $a\,y_1 + b\,y_2$. Two sounds going through together come out exactly as if each had gone alone.
+
+It's **time-invariant** if it doesn't care what time it is. Delay the input by 10 samples and you get the same output, 10 samples later.
+
+A system that keeps both promises is **LTI**, and LTI systems have two superpowers:
+
+1. **One test tells you everything.** Poke the system with a single spike, record what comes out, and you can predict its response to *any* input. That's Section 8.
+2. **Sines go in, sines come out.** The same frequency, perhaps louder or quieter and shifted in time, but never a new frequency. That's why describing signals as sums of sines is so useful: an LTI system handles each one separately.
+
+#### Sorting the Zoo
+
+| System | Linear? | Time-invariant? |
+| :--- | :--- | :--- |
+| $y[n] = 3x[n]$ | Yes | Yes |
+| $y[n] = \tfrac12(x[n] + x[n-1])$ | Yes | Yes |
+| $y[n] = x[n]^2$ | No | Yes |
+| $y[n] = x[n] + 1$ | **No** (surprise!) | Yes |
+| $y[n] = n\,x[n]$ | Yes | No |
+| Median of the last 5 samples | No | Yes |
+| Clipping at ±1 | No | Yes |
+
+The "+1" row fools everyone. Double the input and the output doesn't double, because the 1 stays put. It's a straight line on a graph but not a linear system.
+
+You can test the promises numerically. This doesn't *prove* a system is LTI, but it catches frauds fast:
+
+```python
+import numpy as np
+
+rng = np.random.default_rng(0)
+x1, x2 = rng.normal(size=(2, 200))
+
+def check(name, system):
+    lin = np.allclose(system(2*x1 - 3*x2), 2*system(x1) - 3*system(x2))
+    late = np.concatenate([np.zeros(7), x1])          # x1, seven samples later
+    ti = np.allclose(system(late)[7:], system(x1))
+    print(f"{name:15s} linear: {str(lin):6s} time-invariant: {ti}")
+
+check("average of 2", lambda x: 0.5 * (x + np.concatenate([[0], x[:-1]])))
+check("add one", lambda x: x + 1)
+check("times n", lambda x: x * np.arange(len(x)))
+check("clip", lambda x: np.clip(x, -1, 1))
+```
+```text
+average of 2    linear: True   time-invariant: True
+add one         linear: False  time-invariant: True
+times n         linear: True   time-invariant: False
+clip            linear: False  time-invariant: True
+```
+
+Real things are only approximately LTI. A loudspeaker is close to linear at low volume and hopeless at high volume. A room is time-invariant until someone opens the door. We pretend anyway, because the pretending works, and we stay alert for when it stops. The telltale of nonlinearity is **new frequencies**: put in a pure 1,000 Hz tone, and if 3,000 Hz comes out, something is clipping or bending.
+
+> **Try It Yourself (5 mins):** Classify these: (a) $y[n] = x[n] - x[n-1]$, (b) $y[n] = |x[n]|$, (c) $y[n] = x[2n]$ (keep every other sample), (d) an echo, $y[n] = x[n] + 0.5\,x[n-400]$. Then check two of them with the code.
+
+### 5. Sampling, Aliasing and Getting the Curve Back
+
+Sampling throws away everything between the dots. The astonishing claim of the **sampling theorem** is that, under one condition, nothing was lost.
+
+#### The Rule
+If a signal contains no frequencies at or above $f_s/2$, its samples determine it *completely*. That limit, half the sample rate, is the **Nyquist frequency**. CDs sample at 44,100 Hz because human hearing gives out around 20,000 Hz, which leaves a little room.
+
+Break the rule and frequencies **alias**: they put on a disguise and appear somewhere they aren't. *The "Pro Enough" Guide to Building Lasers, Sonar & Sensing Devices* (§14) shows this for sensors. Here's the complete picture of where each frequency lands.
+
+![A zigzag line showing apparent frequency against true frequency at a sample rate of 8 kHz. It rises to 4 kHz, folds back down to 0 at 8 kHz, and rises again. A 5 kHz and a 7 kHz tone are marked landing at 3 kHz and 1 kHz.](figures/fig01_folding.svg)
+
+*Figure 2. The folding diagram for $f_s = 8$ kHz. Up to 4 kHz, what you see is what's there. Beyond that, the frequency axis folds back like a fan.*
+
+As a formula, a tone at $f$ appears at the distance to the nearest multiple of $f_s$:
+
+$$
+f_{\text{alias}} = \left| f - f_s\,\text{round}(f/f_s) \right|
+$$
+
+**Worked example.** At 8 kHz, a 7 kHz tone is 1 kHz away from 8 kHz, so it shows up at 1 kHz. A 9 kHz tone lands there too. So does 1 kHz, honestly. Three different tones, one identical list of numbers. **No software can tell them apart afterwards**, which is why the anti-alias filter in Figure 1 comes *before* the ADC, in the analog world.
+
+How much faster than twice should you sample? Real filters need room to slope down from "pass" to "stop," so leave a gap. Sampling at 2.5 times the highest frequency you care about is a common rule of thumb for good filters, and much more if your anti-alias filter is just a resistor and a capacitor.
+
+#### Getting the Curve Back
+Reconstruction works by replacing each sample with a smooth pulse called a **sinc**, scaled by the sample's value, and adding them up:
+
+$$
+x(t) = \sum_n x[n]\,\text{sinc}(f_s t - n), \qquad \text{sinc}(u) = \frac{\sin \pi u}{\pi u}
+$$
+
+Each sinc is 1 at its own sample and exactly 0 at every other one, so the curve passes through all the dots. Between them, the overlapping ripples conspire to draw the one and only band-limited curve that fits. Let's try it with a tone that's sampled barely more than twice per cycle, where the dots look like nonsense:
+
+```python
+import numpy as np
+
+fs, f = 8000, 3700                               # 2.16 samples per cycle
+n = np.arange(-2000, 2001)
+samples = np.sin(2 * np.pi * f * n / fs)
+
+for t in (0.00001, 0.00003, 0.00011):            # times that fall between samples
+    rebuilt = np.sum(samples * np.sinc(fs * t - n))
+    print(f"true {np.sin(2*np.pi*f*t):+.4f}   rebuilt {rebuilt:+.4f}")
+```
+```text
+true +0.2304   rebuilt +0.2301
+true +0.6423   rebuilt +0.6413
+true +0.5516   rebuilt +0.5512
+```
+
+The tiny leftover error comes from stopping at 4,001 samples, because a true sinc goes on forever. Real DACs use a hold-and-smooth scheme that does the same job closely enough.
+
+> [!CAUTION]
+> **"Digital audio is stair-steps" is a myth.** The steps you see in an editor are a drawing choice. The signal that leaves a properly built DAC is a smooth curve, and it's the original one, minus whatever was above Nyquist.
+
+> **Try It Yourself (5 mins):** You sample at 48 kHz. Where do 25 kHz, 47 kHz and 100 kHz tones appear? Then a harder one: a wheel with one white spot turns 23 times a second and is filmed at 24 frames per second. What do you see, and in which direction?
+
+### 6. Quantization and Dither
+
+Sampling chops time. **Quantization** chops amplitude, because each sample must fit in a fixed number of bits. Unlike sampling, this one always loses something. The question is how much, and whether the loss behaves itself.
+
+#### The 6 dB per Bit Rule
+With $B$ bits spread over a range from −1 to +1, the step size is $\Delta = 2/2^B$. Rounding to the nearest step makes an error somewhere between $-\Delta/2$ and $+\Delta/2$. If the error is spread evenly over that range, its power is $\Delta^2/12$. Comparing with a full-scale sine (power 1/2) gives a famous result:
+
+$$
+\text{SNR} \approx 6.02B + 1.76\ \text{dB}
+$$
+
+Every extra bit buys 6 dB, which makes sense: one more bit halves the step.
+
+| Bits | Best-case SNR | Where you meet it |
+| :--- | :--- | :--- |
+| 8 | 50 dB | Cheap radio dongles, simple sensors |
+| 12 | 74 dB | Microcontroller ADCs (on paper) |
+| 16 | 98 dB | CDs, WAV files |
+| 24 | 146 dB | Audio interfaces (on paper; no real converter's analog side is that quiet) |
+
+#### When Rounding Misbehaves
+The formula assumed the error looks random. For a loud, complicated signal it does. For a quiet, simple one it doesn't: the rounding error repeats in lockstep with the signal, and repetition means **harmonics**, new tones that were never there.
+
+The cure sounds like a joke. Add noise. A tiny random value, added *before* rounding, breaks the lockstep. It's called **dither**, and the usual recipe is the sum of two uniform random numbers, each one step wide (triangular, or TPDF, dither).
+
+```python
+import numpy as np
+
+fs = 8000
+t = np.arange(fs) / fs
+step = 2 / 2**8                                  # 8-bit steps
+x = 0.7 * step * np.sin(2 * np.pi * 200 * t)     # a tone smaller than one step
+rng = np.random.default_rng(1)
+dither = (rng.uniform(-.5, .5, fs) + rng.uniform(-.5, .5, fs)) * step
+
+def level(y, f):
+    """Amplitude at frequency f, in steps."""
+    return 2 * abs(np.mean(y * np.exp(-2j * np.pi * f * t))) / step
+
+for name, y in [("plain", np.round(x / step) * step),
+                ("dithered", np.round((x + dither) / step) * step)]:
+    print(f"{name:9s} 200 Hz: {level(y, 200):.3f}   "
+          f"600 Hz: {level(y, 600):.3f}   1000 Hz: {level(y, 1000):.3f}")
+```
+```text
+plain     200 Hz: 0.828   600 Hz: 0.365   1000 Hz: 0.100
+dithered  200 Hz: 0.699   600 Hz: 0.019   1000 Hz: 0.005
+```
+
+The true amplitude is 0.700 steps. Plain rounding gets the level wrong and invents tones at 600 and 1,000 Hz. With dither, the level is right and the fake tones sink to the noise floor.
+
+![Two spectra of a quiet 200 Hz tone rounded to 8 bits. Top, without dither: a comb of strong false harmonics. Bottom, with dither: one tone above a flat noise floor.](figures/fig02_dither.svg)
+
+*Figure 3. Dither trades ugly distortion for a little plain hiss.*
+
+It's one of the best bargains in the field: a signal *smaller than one step* survives, because the noise makes the rounding go up slightly more often when the signal is slightly higher. The information hides in the averages.
+
+> **Try It Yourself (5 mins):** (a) A 10-bit ADC spans 0 to 3.3 V. How big is one step, and what's the best SNR? (b) In the code, change 0.7 to 0.4. What does plain rounding do to the tone now, and what does the dithered version report?
+
+### 7. Complex Numbers and Phasors: Sines Made Easy
+
+Signal processing uses complex numbers constantly, and not to be difficult. They turn the worst part of trigonometry into multiplication.
+
+#### The Spinning Arrow
+Picture an arrow of length $A$ spinning around the origin $f$ times per second. Its shadow on the horizontal axis is a cosine and its shadow on the vertical axis is a sine. Euler's formula says the arrow's tip is:
+
+$$
+A\,e^{j(2\pi f t + \phi)} = A\cos(2\pi f t + \phi) + jA\sin(2\pi f t + \phi)
+$$
+
+We write $j$ for $\sqrt{-1}$, as engineers do, because $i$ was taken by electric current. The angle $\phi$ is the **phase**: where the arrow starts. Freeze the spinning and keep just $A e^{j\phi}$, and you have a **phasor**, one complex number that stores a sinusoid's size *and* timing.
+
+*The "Pro Enough" Guide to Trigonometry* (§22–24) builds this up slowly. Here's why we care:
+
+- **Delay is multiplication.** Shifting a tone by $k$ samples multiplies its phasor by $e^{-j2\pi f k/f_s}$. No sum-of-angles identities.
+- **Adding tones of the same frequency is adding arrows.** Two equal tones half a cycle apart point in opposite directions and cancel.
+- **Filtering is multiplication.** An LTI system multiplies each phasor by one complex number: its size is the gain, its angle is the phase shift.
+
+#### Discrete Frequency
+For samples, it's handy to measure frequency in **radians per sample**, $\omega = 2\pi f/f_s$. It runs from 0 (constant) to $\pi$ (the Nyquist frequency, alternating +1, −1). Library functions love this unit. When a cutoff mysteriously comes out wrong by a factor of 3 or 6, someone mixed up hertz, radians per sample, and "fraction of Nyquist."
+
+**Worked example.** What does the two-point average $y[n] = \frac12(x[n] + x[n-1])$ do to a tone? The delayed copy is the original times $e^{-j\omega}$, so the average multiplies the tone by:
+
+$$
+H(\omega) = \tfrac12\left(1 + e^{-j\omega}\right) = e^{-j\omega/2}\cos(\omega/2)
+$$
+
+The gain is $\cos(\omega/2)$: 1 at zero frequency, 0.707 at half of Nyquist, 0 at Nyquist. The angle, $-\omega/2$, is a delay of half a sample. We just analyzed our first filter with one line of algebra: it's a gentle low-pass.
+
+```python
+import numpy as np
+
+fs, f = 8000, 2000                               # half of Nyquist, so gain 0.707
+n = np.arange(80)
+x = np.cos(2 * np.pi * f * n / fs)
+y = 0.5 * (x[1:] + x[:-1])
+
+H = 0.5 * (1 + np.exp(-2j * np.pi * f / fs))
+print(f"predicted gain {abs(H):.4f}, phase {np.degrees(np.angle(H)):.1f} deg")
+print(f"measured  gain {np.sqrt(2 * np.mean(y[:76]**2)):.4f}")
+```
+```text
+predicted gain 0.7071, phase -45.0 deg
+measured  gain 0.7071
+```
+
+#### Negative Frequencies Are Real (Sort Of)
+A cosine is *two* arrows spinning in opposite directions, whose vertical shadows cancel:
+
+$$
+\cos(\omega n) = \tfrac12 e^{j\omega n} + \tfrac12 e^{-j\omega n}
+$$
+
+So every real signal has matching positive and negative frequencies, mirror images of each other. That's why spectrum code so often keeps half the output and doubles it. Complex signals, as used in radio (Section 35), don't have the mirror, and that turns out to be their charm.
+
+> **Try It Yourself (8 mins):** (a) Write $3\cos(\omega n) + 4\sin(\omega n)$ as a single cosine with an amplitude and phase. Use the arrow for $\sin$, which is $-j$ if $\cos$ is 1. (b) Find $H(\omega)$ for $y[n] = x[n] - x[n-1]$. What's its gain at 0 and at Nyquist, and what would you call this filter?
+
+## Part 2: Convolution and the Frequency View
+
+### 8. Convolution and the Impulse Response
+
+Clap once in a stairwell and listen. What comes back is the stairwell's **impulse response**: its complete reaction to one sharp poke. Because a stairwell is close to LTI, that one recording tells you how it will treat a whole speech. The operation that does the prediction is **convolution**.
+
+#### The Idea: Every Sample Launches a Copy
+A list of samples is a row of spikes of different heights. Spike number $k$ has height $x[k]$. Send it into the system and out comes a copy of the impulse response $h$, scaled by $x[k]$ and starting at time $k$. The system is linear, so the real output is all of those copies added up:
+
+$$
+y[n] = \sum_k x[k]\,h[n-k]
+$$
+
+We write it $y = x * h$. That's all convolution is. The strange-looking $n-k$ just says "the copy launched at time $k$ is $n-k$ samples old by now."
+
+![Three input samples of heights 2, 1 and 3 each launch a scaled copy of a short decaying impulse response. The three copies are drawn offset, and the bottom panel shows their sum.](figures/fig03_convolution.svg)
+
+*Figure 4. Convolution is stacking: one scaled copy of $h$ per input sample, then add down the columns.*
+
+#### By Hand
+Take $x = [2, 1, 3]$ and $h = [1, 0.5, 0.25]$. Write one row per input sample, each shifted one step right:
+
+| $n$ | 0 | 1 | 2 | 3 | 4 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| $2 \times h$ | 2 | 1 | 0.5 | | |
+| $1 \times h$ | | 1 | 0.5 | 0.25 | |
+| $3 \times h$ | | | 3 | 1.5 | 0.75 |
+| **Sum** | **2** | **2** | **4** | **1.75** | **0.75** |
+
+Two checks you can always do. The output length is $3 + 3 - 1 = 5$. And the sum of the output (10.5) equals the sum of $x$ (6) times the sum of $h$ (1.75).
+
+```python
+import numpy as np
+
+def convolve(x, h):
+    y = np.zeros(len(x) + len(h) - 1)
+    for n, xn in enumerate(x):
+        y[n:n + len(h)] += xn * h                # launch a scaled copy at time n
+    return y
+
+x, h = np.array([2., 1., 3.]), np.array([1., .5, .25])
+print(convolve(x, h), np.allclose(convolve(x, h), np.convolve(x, h)))
+```
+```text
+[2.   2.   4.   1.75 0.75] True
+```
+
+#### Why It's the Most Useful Sum in the Subject
+- **Order doesn't matter.** $x*h = h*x$, and two filters in a row equal one filter whose impulse response is $h_1 * h_2$.
+- **A system with a finite impulse response is just a list of numbers.** That list *is* the filter. Designing a filter means choosing the list.
+- **Causality and stability are visible.** If $h[n]$ is zero for $n<0$, the system never reacts before it's poked. If the absolute values of $h$ add up to something finite, a bounded input can't make the output blow up.
+
+Long convolutions are slow the direct way: $N$ inputs times $M$ taps. In a few sections you'll see a shortcut through the frequency domain, and `scipy.signal.fftconvolve` and `oaconvolve` take it for you.
+
+> **Try It Yourself (8 mins):** (a) Convolve $[1, 1, 1]$ with $[1, 1, 1]$ by hand. What shape do you get? (b) What does convolving with $[0, 0, 1]$ do? (c) An echo is $y[n] = x[n] + 0.5\,x[n-400]$. Write down its impulse response, and say how long the echo delay is at 8 kHz.
+
+### 9. Fourier Series: Building Shapes from Sines
+
+Fourier's claim was that any repeating shape is a sum of sines and cosines whose frequencies are whole-number multiples of one **fundamental**. Those multiples are **harmonics**. It sounds too good to be true for something with corners. It's true enough to run the modern world.
+
+#### The Recipe
+If $x(t)$ repeats every $T$ seconds, with $f_0 = 1/T$, then
+
+$$
+x(t) = \sum_{k=-\infty}^{\infty} c_k\,e^{j2\pi k f_0 t}, \qquad
+c_k = \frac1T\int_0^T x(t)\,e^{-j2\pi k f_0 t}\,dt
+$$
+
+The second formula deserves plain words, because every Fourier transform in this guide is a version of it. *Multiply the signal by a backward-spinning arrow and take the average.* If the signal contains that frequency, the backward spin cancels the signal's own spin, the product stands still, and the average is large. If it doesn't, the product keeps going around and averages to nothing. **It's a frequency-matching test**, run once for each $k$.
+
+#### The Square Wave
+A square wave flipping between +1 and −1 gives a tidy answer: only odd harmonics, shrinking as $1/k$.
+
+$$
+x(t) = \frac4\pi\left(\sin 2\pi f_0 t + \tfrac13\sin 6\pi f_0 t + \tfrac15\sin 10\pi f_0 t + \cdots\right)
+$$
+
+![A square wave approximated by 1, 5 and 25 odd harmonics. The approximation gets squarer, but a narrow overshoot remains beside each jump.](figures/fig04_gibbs.svg)
+
+*Figure 5. More harmonics, squarer wave. The horns next to each jump get thinner but not shorter.*
+
+Those horns are the **Gibbs phenomenon**. Near a jump, the sum overshoots by about 9% of the jump's height no matter how many terms you add. The horns only squeeze closer to the edge. Remember them: any time you chop off high frequencies abruptly, ringing appears near sharp edges. You'll see it in filters (Section 17) and in the halos around text in a badly compressed photo (Section 37).
+
+```python
+import numpy as np
+
+for terms in (1, 5, 25, 250):
+    k = 2 * np.arange(terms) + 1                 # 1, 3, 5, ...
+    t = 1 / (4 * terms)                          # where the first horn peaks (f0 = 1)
+    peak = 4 / np.pi * np.sum(np.sin(2 * np.pi * k * t) / k)
+    print(f"{terms:4d} terms: peak {peak:.4f}, overshoot {(peak - 1) / 2:.1%} of the jump")
+```
+```text
+   1 terms: peak 1.2732, overshoot 13.7% of the jump
+   5 terms: peak 1.1823, overshoot 9.1% of the jump
+  25 terms: peak 1.1791, overshoot 9.0% of the jump
+ 250 terms: peak 1.1790, overshoot 8.9% of the jump
+```
+
+#### Shape Tells You the Roll-Off
+How quickly harmonics fade depends on how rough the waveform is. This is a lovely thing to know when you glance at a spectrum:
+
+| Waveform | Harmonics fall like | Why |
+| :--- | :--- | :--- |
+| Narrow clicks | Hardly at all | All edges |
+| Square, sawtooth | $1/k$ (−6 dB per octave) | It jumps |
+| Triangle | $1/k^2$ (−12 dB per octave) | No jumps, but corners |
+| Pure sine | Nothing after the first | Perfectly smooth |
+
+An **octave** is a doubling of frequency. Sharp things in time are wide in frequency, and that trade-off never goes away.
+
+> **Try It Yourself (8 mins):** (a) A square wave has a fundamental of 250 Hz. List its first four nonzero harmonics. How far below the fundamental, in dB, is the third? (b) You see a buzzing mains hum with strong lines at 60, 180 and 300 Hz but weak ones at 120 and 240. What does that suggest about its shape?
+
+### 10. Four Fourier Transforms, Untangled
+
+Textbooks introduce four transforms with nearly identical names, and most people leave with a vague sense of dread. The difference comes from two yes-or-no questions: is the signal continuous or sampled, and does it repeat?
+
+| | Signal doesn't repeat | Signal repeats |
+| :--- | :--- | :--- |
+| **Continuous time** | **Fourier transform** (continuous spectrum, all frequencies) | **Fourier series** (separate lines, all harmonics) |
+| **Sampled time** | **DTFT** (continuous spectrum, itself repeating every $f_s$) | **DFT** (separate lines, itself repeating every $N$) |
+
+There's one rule hiding in the table, and it's worth more than the names:
+
+> **Sampling in one domain means repetition in the other.**
+
+Repeat a signal in time and its spectrum becomes separate lines. Sample a signal in time and its spectrum repeats along the frequency axis, and those repeats overlapping is exactly what aliasing is. Do both, and both sides are finite lists. That's the **DFT**, the only one a computer can evaluate completely.
+
+#### Who's Who
+**Fourier transform.** For one-time signals in continuous time. It's what you do on paper: $X(f) = \int x(t)e^{-j2\pi ft}dt$.
+
+**DTFT** (discrete-time Fourier transform). A list of samples, but any frequency you like: $X(\omega) = \sum_n x[n]e^{-j\omega n}$. When you ask for a filter's frequency response, you're evaluating the DTFT of its impulse response.
+
+**DFT** (discrete Fourier transform). $N$ samples in, $N$ frequency **bins** out. It's the DTFT checked at $N$ evenly spaced frequencies.
+
+**FFT** (fast Fourier transform). *Not a fifth transform.* It's an algorithm that computes the DFT quickly, the way long multiplication is a way to compute a product.
+
+#### Pairs Worth Memorizing
+
+| In time | In frequency |
+| :--- | :--- |
+| Spike | Flat: all frequencies equally |
+| Constant | Spike at zero |
+| Sine | Spike at $\pm f$ |
+| Rectangle | Sinc (a main lobe and ripples) |
+| Gaussian bell | Gaussian bell |
+| Shift by $k$ samples | Same size, phase tilted by $-\omega k$ |
+| **Convolution** | **Multiplication** |
+| Multiplication | Convolution |
+
+The two bold entries are the **convolution theorem**, the most useful fact in this guide. Filtering, a big sliding sum in time, is plain multiplication in frequency. It works backwards too: multiplying in time smears in frequency, and that's the whole story of leakage in Section 13.
+
+```python
+import numpy as np
+
+rng = np.random.default_rng(0)
+x, h = rng.normal(size=100), rng.normal(size=20)
+N = len(x) + len(h) - 1                          # room for the whole answer
+y = np.fft.irfft(np.fft.rfft(x, N) * np.fft.rfft(h, N), N)
+print("matches direct convolution:", np.allclose(y, np.convolve(x, h)))
+
+wrapped = np.fft.ifft(np.fft.fft(x) * np.fft.fft(h, 100)).real
+print("first samples wrong without padding:", np.sum(~np.isclose(wrapped, y[:100])))
+```
+```text
+matches direct convolution: True
+first samples wrong without padding: 19
+```
+
+The second result is the classic trap. The DFT thinks everything repeats, so without zero padding the tail of the convolution wraps around and lands on the beginning. That's **circular convolution**. The damage is exactly $M-1 = 19$ samples for a 20-tap filter.
+
+> **Try It Yourself (5 mins):** Which of the four transforms describes each? (a) `np.fft.fft` of 512 samples. (b) The spectrum of a violin holding one steady note forever, in the air. (c) `scipy.signal.freqz`, which plots a digital filter's response. (d) A single lightning-strike radio pulse, on paper.
+
+### 11. The DFT by Hand
+
+You'll call `np.fft` for the rest of your life. Do a tiny one by hand once, and the output will never be mysterious again.
+
+$$
+X[k] = \sum_{n=0}^{N-1} x[n]\,e^{-j2\pi kn/N}, \qquad
+x[n] = \frac1N\sum_{k=0}^{N-1} X[k]\,e^{j2\pi kn/N}
+$$
+
+#### Four Samples, Worked
+Let $N = 4$ and $x = [1, 2, 3, 4]$. The arrow $e^{-j2\pi/4}$ equals $-j$, so every factor is a power of $-j$: one of $1, -j, -1, j$. No calculator required.
+
+- **Bin 0** uses all ones: $1+2+3+4 = 10$. Bin 0 is always the plain sum.
+- **Bin 1** uses $1, -j, -1, j$: $1 - 2j - 3 + 4j = -2 + 2j$.
+- **Bin 2** uses $1, -1, 1, -1$: $1 - 2 + 3 - 4 = -2$.
+- **Bin 3** uses $1, j, -1, -j$: $1 + 2j - 3 - 4j = -2 - 2j$.
+
+Notice that bin 3 is the mirror image (complex conjugate) of bin 1. For real signals, $X[N-k] = X[k]^*$, always. That's the negative-frequency twin from Section 7, stored at the top end of the list.
+
+#### Reading the Output
+This table saves more debugging time than any other in the guide:
+
+| Question | Answer |
+| :--- | :--- |
+| What frequency is bin $k$? | $k f_s/N$ for $k \le N/2$; above that, $(k-N)f_s/N$, which is negative |
+| How far apart are the bins? | $f_s/N$, which is 1 divided by the recording's length in seconds |
+| Amplitude of a sine that lands on a bin? | $2\lvert X[k]\rvert/N$ |
+| What's in bin 0? | $N$ times the average (the DC offset) |
+| What's in bin $N/2$? | The Nyquist frequency; no factor of 2 there |
+| Phase of that sine? | The angle of $X[k]$, relative to a cosine |
+
+And one conservation law, **Parseval's theorem**: energy is the same in both domains, once you divide by $N$.
+
+$$
+\sum_n \lvert x[n]\rvert^2 = \frac1N \sum_k \lvert X[k]\rvert^2
+$$
+
+Our example: $1+4+9+16 = 30$, and $(100 + 8 + 4 + 8)/4 = 30$. When your scaling is in doubt, check Parseval.
+
+```python
+import numpy as np
+
+fs, N = 1000, 200                                # bins are 5 Hz apart
+t = np.arange(N) / fs
+x = 0.25 + 3 * np.cos(2 * np.pi * 50 * t + np.radians(30))
+X = np.fft.rfft(x)
+f = np.fft.rfftfreq(N, 1 / fs)
+k = np.argmax(np.abs(X[1:])) + 1
+print(np.fft.fft([1, 2, 3, 4]))
+print(f"DC {X[0].real / N:.2f}; peak in bin {k} = {f[k]:.0f} Hz, "
+      f"amplitude {2 * abs(X[k]) / N:.2f}, phase {np.degrees(np.angle(X[k])):.0f} deg")
+```
+```text
+[10.+0.j -2.+2.j -2.+0.j -2.-2.j]
+DC 0.25; peak in bin 10 = 50 Hz, amplitude 3.00, phase 30 deg
+```
+
+Use `rfft` for real signals. It skips the redundant mirror half and pairs with `rfftfreq`, which gives you the right frequency axis for free.
+
+> **Try It Yourself (10 mins):** (a) Compute the 4-point DFT of $[1, 0, -1, 0]$ by hand. What cosine is it? (b) You take 4,096 samples at 48 kHz. How far apart are the bins, and which bin is nearest to 1,000 Hz? (c) Bin 5 of an `fft` with $N=8$ and $f_s = 800$ is what frequency?
+
+### 12. Building the FFT from Scratch
+
+The DFT formula costs about $N^2$ multiplications: every output looks at every input. For a million samples that's a trillion. The FFT does it in roughly $N\log_2 N$, about 20 million. That's not an optimization, it's a different world.
+
+#### The Trick: Split into Evens and Odds
+Take the samples with even index and those with odd index, and do a half-size DFT on each. Call the results $E[k]$ and $O[k]$. A little rearranging of the DFT sum gives:
+
+$$
+\begin{aligned}
+X[k] &= E[k] + e^{-j2\pi k/N}\,O[k] \\
+X[k + N/2] &= E[k] - e^{-j2\pi k/N}\,O[k]
+\end{aligned}
+$$
+
+The factor in front of $O[k]$ is called a **twiddle factor**. It makes up for the odd samples arriving one step late, and Section 7 told us that delay is multiplication by a phasor. The second line is where the savings live: the *same* two numbers, combined with a minus sign, give you another output for free.
+
+Then do it again. Each half-size DFT splits in two, and so on until the pieces have one sample, whose DFT is itself.
+
+```mermaid
+flowchart TD
+  A["8 samples: 0 1 2 3 4 5 6 7"] --> B["Evens: 0 2 4 6"]
+  A --> C["Odds: 1 3 5 7"]
+  B --> D["0 4"]
+  B --> E["2 6"]
+  C --> F["1 5"]
+  C --> G["3 7"]
+```
+
+*Figure 6. Eight samples split three times, because $2^3 = 8$. The combining happens on the way back up, with 8 outputs' worth of work per level.*
+
+There are $\log_2 N$ levels and about $N/2$ multiplications in each. The code is almost embarrassingly short:
+
+```python
+import numpy as np
+
+mults = 0
+
+def fft(x):
+    global mults
+    n = len(x)
+    if n == 1:
+        return x
+    even, odd = fft(x[0::2]), fft(x[1::2])
+    twiddled = np.exp(-2j * np.pi * np.arange(n // 2) / n) * odd
+    mults += n // 2
+    return np.concatenate([even + twiddled, even - twiddled])
+
+x = np.random.default_rng(0).normal(size=1024).astype(complex)
+print("matches np.fft:", np.allclose(fft(x), np.fft.fft(x)))
+print(f"complex multiplications: {mults} (direct DFT: {1024**2})")
+```
+```text
+matches np.fft: True
+complex multiplications: 5120 (direct DFT: 1048576)
+```
+
+Two hundred times less work at a mere 1,024 points, and the gap widens as $N$ grows.
+
+#### What Real Libraries Add
+Ours needs a power of two. Library FFTs handle any length by splitting on 2, 3, 5 and other small factors, with special tricks for awkward primes. They also avoid copying arrays and reuse twiddle factors. So don't ship yours. Do remember two practical points:
+
+- **Lengths with small prime factors are fastest.** `scipy.fft.next_fast_len(n)` suggests a good one.
+- **Zero padding to a convenient length is fine,** as long as you understand what it does to the picture. That's next.
+
+#### When You Only Want One Frequency
+If you need just a few bins, the whole FFT is overkill. The **Goertzel algorithm** computes a single one with a tiny two-number recursion, ideal for a microcontroller listening for eight tones. It's in `code/sp.py`, and Part 5's decoder uses it.
+
+> **Try It Yourself (8 mins):** (a) How many complex multiplications does a radix-2 FFT need for $N = 65{,}536$, and how does it compare with $N^2$? (b) Use the split by hand on $[1, 2, 3, 4]$: evens $[1, 3]$, odds $[2, 4]$. Do you get Section 11's answer?
+
+### 13. Leakage, Windows and the Truth About Zero Padding
+
+Here's the most common shock in the subject. You generate a perfect sine, take its FFT, and instead of one clean spike you get a mountain with long sloping sides. Nothing is broken. You've met **leakage**.
+
+#### Why It Happens
+You never analyze a sine. You analyze a *piece* of one, which is an endless sine multiplied by a rectangle. Multiplication in time is smearing in frequency, so each spectral line gets replaced by the rectangle's transform, a sinc with ripples that fade slowly.
+
+Why don't you always see it? If the tone completes a whole number of cycles in your block, the ripples' zeros fall exactly on the other bins and you get a perfect spike. Move the tone half a bin and you see the ripples in full.
+
+![Two spectra on a decibel scale. A tone exactly on a bin gives one spike. A tone halfway between bins gives a broad skirt that hides a weak second tone, unless a Hann window is used, which reveals it.](figures/fig05_leakage.svg)
+
+*Figure 7. Same length, same sampling. With no window (top), the strong tone's skirt buries a weak one 60 dB down. A Hann window (bottom) uncovers it.*
+
+#### Windows: Fade In, Fade Out
+The rectangle's sin is its sharp edges. A **window** tapers the block to zero at both ends. The ripples (**side lobes**) drop dramatically, and the price is a wider **main lobe**, meaning blurrier peaks.
+
+| Window | Main lobe (bins) | Highest side lobe | Use it for |
+| :--- | :--- | :--- | :--- |
+| Rectangular (none) | 2 | −13 dB | Signals that fit exactly, or clicks shorter than the block |
+| **Hann** | 4 | −31 dB | **The default. Start here.** |
+| Hamming | 4 | −43 dB | Filter design; one nearby interferer |
+| Blackman | 6 | −58 dB | A weak tone near a strong one |
+| Flat top | 10 | about −90 dB | Measuring amplitude accurately |
+
+A window also makes everything smaller, because it fades most of the block. Divide amplitudes by the window's sum instead of by $N$ and tones come out right again.
+
+```python
+import numpy as np
+from scipy.signal import windows
+
+fs, N = 1000, 1000                               # 1 Hz bins
+t = np.arange(N) / fs
+x = np.sin(2*np.pi*100.5*t) + 0.001 * np.sin(2*np.pi*140*t)   # 60 dB apart
+
+for name in ("boxcar", "hann", "blackman", "flattop"):
+    w = windows.get_window(name, N)
+    A = 2 * np.abs(np.fft.rfft(x * w)) / w.sum()
+    dB = 20 * np.log10(A)
+    print(f"{name:9s} strong tone reads {A.max():.3f}; "
+          f"at 140 Hz {dB[140]:6.1f} dB, nearby floor {dB[133:137].max():6.1f} dB")
+```
+```text
+boxcar    strong tone reads 0.638; at 140 Hz  -43.1 dB, nearby floor  -41.3 dB
+hann      strong tone reads 0.849; at 140 Hz  -60.0 dB, nearby floor -100.7 dB
+blackman  strong tone reads 0.881; at 140 Hz  -60.0 dB, nearby floor -108.1 dB
+flattop   strong tone reads 0.999; at 140 Hz  -60.0 dB, nearby floor  -93.5 dB
+```
+
+With no window, the floor near 140 Hz is higher than the tone we're looking for. With Hann, it stands clear by about 40 dB. Look at the amplitudes too. Because 100.5 Hz falls between bins, the peak reads low: that's **scalloping loss**, 36% with no window, 15% with Hann, nearly nothing with a flat top.
+
+#### Zero Padding Isn't Resolution
+Tacking zeros onto the block gives you more bins, closer together. The curve looks smoother and a peak's position is easier to read. It does **not** help you separate two close tones, because no new information went in. **Resolution comes from recording longer:** you can split two tones reliably only if they're further apart than roughly $1/T$ (with a rectangle) or $2/T$ (with Hann), where $T$ is the length in seconds.
+
+```python
+import numpy as np
+
+fs = 1000
+def peaks(seconds, nfft):
+    t = np.arange(int(seconds * fs)) / fs
+    x = np.sin(2*np.pi*100*t) + np.sin(2*np.pi*102*t)          # 2 Hz apart
+    A = np.abs(np.fft.rfft(x * np.hanning(len(t)), nfft))
+    f = np.fft.rfftfreq(nfft, 1 / fs)
+    top = (A[1:-1] > A[:-2]) & (A[1:-1] > A[2:]) & (A[1:-1] > 0.5 * A.max())
+    return np.round(f[1:-1][top], 1).tolist()
+
+print("0.2 s, no padding:   ", peaks(0.2, 200))
+print("0.2 s, padded to 16k:", peaks(0.2, 16000))
+print("2 s, no padding:     ", peaks(2.0, 2000))
+```
+```text
+0.2 s, no padding:    [100.0]
+0.2 s, padded to 16k: [101.0]
+2 s, no padding:      [100.0, 102.0]
+```
+
+Eighty times as many bins, and still one blob. Ten times as much *signal*, and there are your two tones.
+
+> [!TIP]
+> **Reading a frequency more finely than the bin spacing** is fine for a single, isolated tone. Fit a parabola through the top three points in dB, or zero pad and take the maximum. That's locating one peak, not splitting two.
+
+> **Try It Yourself (8 mins):** (a) You must separate tones at 440 and 442 Hz with a Hann window. Roughly how long must you record? (b) A machine hums at exactly 50 Hz and you sample at 1,000 Hz. Name a block length that gives zero leakage without a window. (c) In the first code block, move 140 Hz to 104 Hz. Which windows still find the weak tone?
+
+### 14. Spectrograms: Frequency Over Time
+
+One FFT of a whole song tells you which notes occur but not when. The fix is obvious and effective: chop the signal into short overlapping blocks, window each one, FFT each one, and stack the results side by side as a picture. That's the **short-time Fourier transform (STFT)**, and its picture is a **spectrogram**.
+
+#### The Trade You Can't Escape
+Long blocks have fine frequency detail and vague timing. Short blocks are the reverse. The product of the two is fixed: a block of $T$ seconds blurs frequency by about $1/T$ hertz. This is the **uncertainty principle** of signal processing, and it's the same mathematics as the one in quantum mechanics.
+
+![Two spectrograms of the same signal: a rising chirp, a steady tone and one click. With 16 ms blocks the click is a sharp vertical line and the tone is thick. With 128 ms blocks the tone is thin and the click is smeared wide.](figures/fig06_spectrograms.svg)
+
+*Figure 8. One signal, two block lengths. Neither is right. Each answers a different question. (Brighter means stronger.)*
+
+Neither picture is "the" spectrogram. Choose for the feature you care about:
+
+| Setting | Rule of thumb |
+| :--- | :--- |
+| Block length | Long enough to separate your frequencies: $T \gtrsim 2/\Delta f$ with Hann |
+| Hop | A quarter to half of a block. More overlap looks smoother but adds no resolution |
+| Window | Hann |
+| Color scale | Decibels, clipped to a 60–80 dB range, in a palette that also works in grayscale |
+
+For speech, 20–30 ms blocks are typical, because the voice hardly changes in that time. For music, 50–100 ms is a common start.
+
+#### In Code
+SciPy's current tool is `ShortTimeFFT`. The older `stft` and `spectrogram` functions still work but are marked legacy in the documentation, so prefer the class in new code:
+
+```python
+import numpy as np
+from scipy.signal import ShortTimeFFT
+from scipy.signal.windows import hann
+
+fs = 8000
+t = np.arange(2 * fs) / fs
+x = np.where(t < 1, np.sin(2*np.pi*500*t), np.sin(2*np.pi*1500*t))   # a note change
+
+sft = ShortTimeFFT(hann(256, sym=False), hop=64, fs=fs, scale_to="magnitude")
+S = 20 * np.log10(np.abs(sft.stft(x)) + 1e-6)     # rows: frequency, columns: time
+times = sft.t(len(x))
+for want in (0.5, 1.5):
+    col = np.argmin(abs(times - want))
+    print(f"at {want} s the strongest bin is {sft.f[S[:, col].argmax()]:.0f} Hz")
+print("bins", S.shape[0], " bin spacing", sft.delta_f, "Hz  frame step", sft.delta_t * 1000, "ms")
+```
+```text
+at 0.5 s the strongest bin is 500 Hz
+at 1.5 s the strongest bin is 1500 Hz
+bins 129  bin spacing 31.25 Hz  frame step 8.0 ms
+```
+
+To plot it: `plt.pcolormesh(times, sft.f, S, vmin=S.max() - 70, cmap="cividis")`.
+
+The STFT is also a workshop, not just a display. Change the numbers and transform back (`sft.istft`), and you've done **spectral editing**: noise reducers, pitch shifters and many vocal effects work this way.
+
+> **Try It Yourself (8 mins):** (a) With $f_s = 16$ kHz, what block length in samples gives bins 25 Hz apart? How long is it in milliseconds? (b) Bird chirps 10 ms apart are blurring together in your spectrogram. Which way do you change the block length, and what do you lose? (c) Change the code to 2,048-sample blocks. How far apart are the bins now?
+
+### 15. Correlation: How Alike Are Two Signals?
+
+Slide one signal past another. At each offset, multiply them together and add up. A big sum means they match at that offset. That's **cross-correlation**, and it answers "where?" and "how late?" questions.
+
+$$
+r_{xy}[k] = \sum_n x[n]\,y[n+k]
+$$
+
+It looks like convolution, and it is, with one of the signals played backwards. The purposes differ: convolution asks what a system does, and correlation asks where a pattern is.
+
+#### Job 1: Measuring a Delay
+Two microphones hear the same noise. The offset where their correlation peaks is the difference in arrival time. This is how gunshot locators, some leak detectors on water pipes, and your own ears (partly) find direction.
+
+```python
+import numpy as np
+from scipy.signal import correlate, correlation_lags
+
+fs = 48_000
+rng = np.random.default_rng(5)
+source = rng.normal(size=fs // 4)                # 250 ms of any noisy sound
+late = 37                                        # samples
+mic1 = source + rng.normal(size=source.size)     # each mic adds its own noise,
+mic2 = np.roll(source, late) + rng.normal(size=source.size)    # as loud as the sound
+
+r = correlate(mic2, mic1)
+lag = correlation_lags(len(mic2), len(mic1))[np.argmax(r)]
+print(f"delay {lag} samples = {lag / fs * 1e3:.3f} ms = {lag / fs * 343 * 100:.1f} cm of air")
+```
+```text
+delay 37 samples = 0.771 ms = 26.4 cm of air
+```
+
+Here the noise is as strong as the signal in both microphones, and the answer is still exact. Matching across 12,000 samples adds up the agreement and averages away the rest.
+
+> [!IMPORTANT]
+> **Check the sign convention every time.** Does a positive lag mean "second is later" or "first is later"? Libraries differ, and so do argument orders. Test with a delay you know, as above, before trusting one you don't.
+
+#### Job 2: Finding a Rhythm
+Correlate a signal with *itself* and you get the **autocorrelation**. At zero offset it equals the energy, which is always the maximum. If the signal repeats every $P$ samples, there's another peak at $P$. That makes a respectable pitch detector, and it works even when the fundamental frequency is missing from the sound:
+
+```python
+import numpy as np
+
+fs = 8000
+t = np.arange(800) / fs
+x = sum(np.sin(2 * np.pi * f * t + f) for f in (400, 600, 800))   # no 200 Hz in here!
+r = np.correlate(x, x, mode="full")[len(x) - 1:]
+lo, hi = fs // 500, fs // 80                     # look for pitches from 80 to 500 Hz
+P = lo + np.argmax(r[lo:hi])
+print(f"period {P} samples -> pitch {fs / P:.0f} Hz")
+```
+```text
+period 40 samples -> pitch 200 Hz
+```
+
+The tones at 400, 600 and 800 Hz are all multiples of 200, so the waveform repeats 200 times a second, and that's the pitch most listeners report. An FFT peak-picker would have said 400, 600 or 800.
+
+#### The Link to Spectra
+The Fourier transform of a signal's autocorrelation is its power spectrum (the **Wiener–Khinchin theorem**). They hold the same information. Noise that's unrelated from one sample to the next has an autocorrelation that's a single spike, and a spectrum that's flat. That's what **white noise** means.
+
+> **Try It Yourself (8 mins):** (a) Compute $r[0]$, $r[1]$ and $r[2]$ by hand for $[1, 2, 1]$ correlated with itself. (b) Two microphones are 20 cm apart. What's the largest possible delay, in samples at 48 kHz? What would it mean if your code reported 60?
+
+## Part 3: Designing Filters
+
+### 16. The z-Transform: Poles, Zeros and a Map of Every Filter
+
+Every digital filter in this part is built from three operations: multiply, add and delay by one sample. The **z-transform** gives the delay a symbol, and suddenly filters become fractions you can factor.
+
+#### Delay Gets a Letter
+Write $z^{-1}$ for "one sample ago." A signal's z-transform is $X(z) = \sum_n x[n]z^{-n}$, and delaying a signal multiplies it by $z^{-1}$. Now take a general **difference equation**, the recipe your code actually runs:
+
+$$
+y[n] = b_0x[n] + b_1x[n-1] + b_2x[n-2] - a_1y[n-1] - a_2y[n-2]
+$$
+
+Swap delays for $z^{-1}$, collect terms, and you get the **transfer function**:
+
+$$
+H(z) = \frac{Y(z)}{X(z)} = \frac{b_0 + b_1z^{-1} + b_2z^{-2}}{1 + a_1z^{-1} + a_2z^{-2}}
+$$
+
+The $b$'s work on inputs, and the $a$'s feed old outputs back. SciPy uses exactly this convention. Watch the minus signs: some textbooks and chip vendors define the $a$'s with the opposite sign, and mixing them up is a rite of passage.
+
+#### Poles and Zeros
+Where the top of the fraction is zero, the filter blocks completely: those $z$ values are **zeros**. Where the bottom is zero, the response blows up: those are **poles**. Together with one overall gain, they *are* the filter.
+
+To get the frequency response, walk $z$ around the **unit circle**, $z = e^{j\omega}$. Zero frequency is at the 3 o'clock position and Nyquist is at 9 o'clock. Imagine a rubber sheet over the plane, with a tall tent pole under each pole and a thumbtack at each zero. The height you feel as you walk the circle is the gain.
+
+![Left: the complex plane with a unit circle, two zeros marked o on the circle at plus and minus 60 degrees, and two poles marked x just inside them. Right: the frequency response, flat with a deep narrow notch at one third of Nyquist.](figures/fig07_polezero.svg)
+
+*Figure 9. A notch filter as a map. The zeros kill one frequency. The poles close behind them restore everything else.*
+
+| You see | It means |
+| :--- | :--- |
+| Zero on the circle | Total silence at that angle's frequency |
+| Pole near the circle | A resonant peak there; closer means sharper *and* longer ringing |
+| Pole and zero close together | They cancel, except very nearby |
+| Poles off the real axis come in mirrored pairs | The coefficients are real |
+| **Any pole on or outside the circle** | **Unstable. The output can grow without limit** |
+
+#### The Stability Rule
+A pole at radius $r$ contributes a term like $r^n$ to the impulse response. If $r<1$ it decays. If $r>1$ it explodes. So **all poles must be strictly inside the unit circle.** A filter without feedback has no poles to worry about (just harmless ones at the origin) and can't be unstable.
+
+**Worked example.** For $y[n] = x[n] + 0.9\,y[n-1]$, the transfer function is $1/(1 - 0.9z^{-1})$, with a pole at 0.9: stable, with a long smooth tail. At $\omega = 0$ the gain is $1/(1-0.9) = 10$. At Nyquist, where $z=-1$, it's $1/1.9 = 0.526$. A low-pass. Change 0.9 to 1.01 and it eats itself.
+
+```python
+import numpy as np
+from scipy import signal
+
+w0, r = np.pi / 3, 0.95                          # notch angle, pole radius
+b = np.poly([np.exp(1j*w0), np.exp(-1j*w0)]).real
+a = np.poly([r*np.exp(1j*w0), r*np.exp(-1j*w0)]).real
+print("b =", np.round(b, 4), " a =", np.round(a, 4))
+w, H = signal.freqz(b, a, worN=[0, 0.9*w0, w0, 1.1*w0, np.pi])
+print("gain:", np.round(np.abs(H), 3))
+print("stable:", bool(np.all(np.abs(np.roots(a)) < 1)))
+```
+```text
+b = [ 1. -1.  1.]  a = [ 1.     -0.95    0.9025]
+gain: [1.05  0.945 0.    0.945 1.052]
+stable: True
+```
+
+> **Try It Yourself (8 mins):** (a) Find the poles of $y[n] = x[n] + 1.6\,y[n-1] - 0.8\,y[n-2]$. Is it stable? At $f_s = 8$ kHz, roughly what frequency does it favor? (b) Where are the zeros of the moving average of 4 samples, $1 + z^{-1} + z^{-2} + z^{-3}$? Which frequencies does it silence?
+
+### 17. FIR Filters: Two Ways to Choose the List
+
+A **finite impulse response (FIR)** filter has no feedback. Each output is a weighted sum of recent inputs, $y[n] = \sum_k h[k]x[n-k]$, and the weights are called **taps**. FIR filters can't be unstable, and if the taps are symmetric they delay every frequency equally. The price is length: sharp ones need a lot of taps.
+
+#### Start with a Specification
+"Remove the high stuff" isn't a specification. This is:
+
+| Term | Meaning | Example |
+| :--- | :--- | :--- |
+| **Passband** | What must get through, and how flat | 0–1,000 Hz within ±0.1 dB |
+| **Stopband** | What must go, and how far down | Above 1,300 Hz, at least 50 dB down |
+| **Transition band** | The no-promises zone between | 1,000–1,300 Hz |
+
+The transition width is what costs you. A handy estimate from fred harris, who spells his name without capitals:
+
+$$
+N \approx \frac{A_{\text{stop}}}{22\,\Delta f/f_s}
+$$
+
+For 50 dB with a 300 Hz transition at 8 kHz: $50/(22 \times 0.0375) \approx 61$ taps. Halve the transition and you double the taps.
+
+#### Method 1: The Windowed Sinc
+The perfect low-pass is a rectangle in frequency. Its impulse response is a sinc, which goes on forever in both directions. So take the middle piece and fade its ends with a window. That's the whole method:
+
+$$
+h[n] = \frac{2f_c}{f_s}\,\text{sinc}\!\left(\frac{2f_c}{f_s}\Big(n - \frac{N-1}{2}\Big)\right) w[n]
+$$
+
+Without the window you'd get Section 9's Gibbs horns, right in your passband. SciPy calls this `firwin`. It's simple and dependable, and for most jobs you can stop here.
+
+#### Method 2: Parks–McClellan
+The window method makes tiny errors far from the edge and large ones near it. That's wasteful: your specification only cares about the *worst* error. In 1972, Thomas Parks and James McClellan published an algorithm that spreads the error evenly, so the ripples all have the same height. The result is **equiripple**, and no FIR filter of that length does better on the worst case. SciPy calls it `remez`, after the exchange method inside.
+
+```python
+import numpy as np
+from scipy import signal
+
+fs, N = 8000, 61
+win = signal.firwin(N, 1150, fs=fs)              # Hamming window by default
+pm = signal.remez(N, [0, 1000, 1300, 4000], [1, 0], fs=fs)
+
+n = np.arange(N) - (N - 1) / 2                   # the same thing by hand
+mine = 2*1150/fs * np.sinc(2*1150/fs * n) * np.hamming(N)
+print("firwin is a windowed sinc:", np.allclose(win, mine / mine.sum()))
+
+f = np.linspace(0, 4000, 4001)
+for name, h in (("window", win), ("Parks-McClellan", pm)):
+    H = np.abs(signal.freqz(h, worN=f, fs=fs)[1])
+    ripple = 20 * np.log10(np.max(np.abs(H[f <= 1000] - 1)) + 1)
+    print(f"{name:16s} passband ripple {ripple:.3f} dB, "
+          f"worst stopband {20*np.log10(H[f >= 1300].max()):.1f} dB")
+```
+```text
+firwin is a windowed sinc: True
+window           passband ripple 0.457 dB, worst stopband -25.6 dB
+Parks-McClellan  passband ripple 0.051 dB, worst stopband -44.7 dB
+```
+
+![Gain in decibels of two 61-tap low-pass filters. The windowed design's stopband ripples shrink with distance. The Parks-McClellan design's ripples are all the same height and it reaches the stopband sooner.](figures/fig08_fir.svg)
+
+*Figure 10. Same length, different philosophy. Equiripple meets a tight transition, and the window method gets quieter far away.*
+
+Which one? If you want "a decent low-pass, quickly," use `firwin`. If you have a specification to meet at the lowest cost, use `remez`. One quirk: for difficult designs `remez` can fail to converge or return nonsense, so **always plot the response of any filter you design.**
+
+#### Other Shapes for Free
+A high-pass is "everything minus the low-pass": negate the taps and add 1 to the middle one. A band-pass is a difference of two low-passes. `firwin` does both through its `pass_zero` argument. High-passes need an odd number of taps, because an even-length symmetric filter is stuck at zero gain at Nyquist.
+
+> **Try It Yourself (8 mins):** (a) Estimate the taps needed for 60 dB of rejection with a 100 Hz transition at 48 kHz. (b) Design it with `remez` for a 1 kHz passband edge and measure the result. How close was the estimate? (c) Why might you lower the sample rate first? (Hint for Section 21.)
+
+### 18. IIR Filters: Feedback Buys Sharpness
+
+An **infinite impulse response (IIR)** filter feeds its own past outputs back in. A single poke echoes around forever, at least in theory. The reward is efficiency: a handful of multiplications can do what takes an FIR filter dozens or hundreds.
+
+#### The Simplest One, by Hand
+The one-pole low-pass is the most used filter on Earth. You may know it as the exponential moving average:
+
+$$
+y[n] = \alpha\,x[n] + (1-\alpha)\,y[n-1]
+$$
+
+It's the digital cousin of a resistor feeding a capacitor. To get a cutoff $f_c$ well below the sample rate, use $\alpha = 1 - e^{-2\pi f_c/f_s}$. For 10 Hz at 1,000 samples per second, $\alpha = 1-e^{-0.0628} = 0.061$. Its slope is a gentle 6 dB per octave.
+
+#### Borrowing from the Analog World
+Engineers had decades of excellent analog filter recipes before digital arrived, and we still use them:
+
+| Family | Personality | Choose it when |
+| :--- | :--- | :--- |
+| **Butterworth** (1930) | As flat as possible in the passband, moderate slope | You don't know what to choose |
+| **Chebyshev I** | Ripple in the passband, steeper | A little ripple is fine |
+| **Chebyshev II** | Flat passband, ripple in the stopband | You want flatness and a sharp edge |
+| **Elliptic (Cauer)** | Ripple in both, steepest of all | Multiplications are expensive |
+| **Bessel** | Gentle slope, nearly constant delay | The waveform's shape matters |
+
+A Butterworth low-pass of **order** $N$ has gain
+
+$$
+\lvert H\rvert = \frac{1}{\sqrt{1 + (f/f_c)^{2N}}}
+$$
+
+At the cutoff that's always 0.707, or −3 dB, whatever the order. Beyond it, each order adds 6 dB per octave.
+
+To carry an analog design into $z$, we use the **bilinear transform**. It squeezes the infinite analog frequency axis into the range up to Nyquist, which bends the scale, so the cutoff is nudged beforehand to land in the right place (**prewarping**). `scipy.signal.butter` handles all of this. You give it hertz and `fs`.
+
+#### FIR or IIR?
+Let's price Section 17's specification both ways:
+
+```python
+import numpy as np
+from scipy import signal
+
+fs, fpass, fstop, ripple, stop = 8000, 1000, 1300, 0.1, 50
+orders = {
+    "Butterworth": signal.buttord(fpass, fstop, ripple, stop, fs=fs)[0],
+    "Chebyshev I": signal.cheb1ord(fpass, fstop, ripple, stop, fs=fs)[0],
+    "Elliptic": signal.ellipord(fpass, fstop, ripple, stop, fs=fs)[0]}
+for name, n in orders.items():
+    print(f"{name:12s} order {n:2d}: about {5 * ((n + 1) // 2)} multiplications per sample")
+
+for taps in range(41, 121, 2):
+    h = signal.remez(taps, [0, fpass, fstop, fs / 2], [1, 0], weight=[1, 3.7], fs=fs)
+    f, H = signal.freqz(h, worN=4000, fs=fs)
+    H = np.abs(H)
+    if H[f >= fstop].max() < 10**(-stop / 20) and abs(H[f <= fpass] - 1).max() < 0.0115:
+        print(f"FIR (remez)  {taps} taps: {taps} multiplications ({(taps + 1) // 2} if symmetry is used)")
+        break
+```
+```text
+Butterworth  order 26: about 65 multiplications per sample
+Chebyshev I  order 11: about 30 multiplications per sample
+Elliptic     order  6: about 15 multiplications per sample
+FIR (remez)  63 taps: 63 multiplications (32 if symmetry is used)
+```
+
+| | FIR | IIR |
+| :--- | :--- | :--- |
+| Cost for a sharp edge | High | Low |
+| Can be unstable | Never | Yes, with bad coefficients or rounding |
+| Same delay at all frequencies | Yes, if symmetric | No |
+| Behavior with small integers | Forgiving | Delicate (Section 19) |
+| Good fit for | Data, communications, anything offline | Audio tone controls, control loops, tiny chips |
+
+```mermaid
+flowchart TD
+  A["Need a filter"] --> B{"Processing a file, all data available?"}
+  B -- "Yes" --> C["Either kind, run zero-phase"]
+  B -- "No, live" --> D{"Must the waveform keep its shape?"}
+  D -- "Yes" --> E["Linear-phase FIR"]
+  D -- "No" --> F{"Tight on compute or delay?"}
+  F -- "Yes" --> G["IIR, as biquads"]
+  F -- "No" --> E
+```
+
+*Figure 11. A decision chart that's right most of the time.*
+
+> **Try It Yourself (8 mins):** (a) How far down is a 4th-order Butterworth low-pass one octave above its cutoff? Use the formula. (b) What $\alpha$ gives a one-pole smoother a 2 Hz cutoff at 100 samples per second? (c) Design the elliptic filter with `signal.ellip(..., output="sos")` and plot it. Can you see ripple on both sides?
+
+### 19. Biquads, and When Rounding Bites
+
+Nobody runs an 8th-order filter as one big fraction. They run four small ones in a row. The reason is worth knowing, because the failure is spectacular.
+
+#### The Universal Building Block
+A **biquad** is a second-order section: two poles, two zeros, five multiplications and two memory cells. Chains of biquads (**second-order sections**, SOS) can build any IIR filter. Every knob on a digital equalizer is probably a biquad.
+
+Robert Bristow-Johnson's *Audio EQ Cookbook*, now hosted as a W3C note, gives formulas for the standard shapes. The notch, for center frequency $f_0$ and sharpness $Q$, is:
+
+$$
+\begin{aligned}
+\omega_0 &= 2\pi f_0/f_s, \qquad \alpha = \frac{\sin\omega_0}{2Q} \\
+b &= [\,1,\ -2\cos\omega_0,\ 1\,] \\
+a &= [\,1+\alpha,\ -2\cos\omega_0,\ 1-\alpha\,]
+\end{aligned}
+$$
+
+Divide everything by $a_0 = 1+\alpha$ before use. The notch's width is about $f_0/Q$. A **Q** of 30 at 60 Hz removes a slot 2 Hz wide.
+
+The loop itself is a few lines. This arrangement (*transposed direct form II*) is the one to memorize:
+
+```python
+import numpy as np
+from scipy import signal
+
+def notch(f0, q, fs):
+    w = 2 * np.pi * f0 / fs
+    alpha = np.sin(w) / (2 * q)
+    b, a = np.array([1, -2*np.cos(w), 1]), np.array([1 + alpha, -2*np.cos(w), 1 - alpha])
+    return b / a[0], a / a[0]
+
+def run(b, a, x):
+    s1 = s2 = 0.0
+    y = np.empty(len(x))
+    for n, v in enumerate(x):
+        y[n] = b[0] * v + s1
+        s1 = b[1] * v - a[1] * y[n] + s2
+        s2 = b[2] * v - a[2] * y[n]
+    return y
+
+fs = 1000
+t = np.arange(3 * fs) / fs
+x = np.sin(2*np.pi*60*t) + 0.2 * np.sin(2*np.pi*10*t)     # hum over a small slow signal
+b, a = notch(60, 30, fs)
+y = run(b, a, x)
+print("matches lfilter:", np.allclose(y, signal.lfilter(b, a, x)))
+for lo, hi in ((0, 200), (500, 700), (2000, 2200)):
+    left = 2 * abs(np.mean(y[lo:hi] * np.exp(-2j * np.pi * 60 * t[lo:hi])))
+    print(f"hum left after {lo/1000:.1f} s: {left:.4f}")
+```
+```text
+matches lfilter: True
+hum left after 0.0 s: 0.5761
+hum left after 0.5 s: 0.0268
+hum left after 2.0 s: 0.0000
+```
+
+Notice that the notch needs time to work. A narrow filter must listen for a long time to know what's inside its narrow slot. That's the uncertainty principle again, and it means notches **ring**: hit one with a click and it hums at its own frequency for a while.
+
+#### Why Not One Big Fraction?
+The poles of a high-order polynomial are extremely sensitive to its coefficients. Rounding in the 16th digit can move them outside the unit circle:
+
+```python
+import numpy as np
+from scipy import signal
+
+fs = 48_000
+x = np.random.default_rng(0).normal(size=fs)
+for order in (4, 8, 12):
+    b, a = signal.butter(order, 200, fs=fs)
+    sos = signal.butter(order, 200, fs=fs, output="sos")
+    with np.errstate(all="ignore"):
+        big = np.max(np.abs(signal.lfilter(b, a, x)))
+    print(f"order {order:2d}: largest pole {np.abs(np.roots(a)).max():.4f}, "
+          f"one fraction peaks at {big:.3g}, sections peak at {np.abs(signal.sosfilt(sos, x)).max():.3g}")
+```
+```text
+order  4: largest pole 0.9900, one fraction peaks at 0.272, sections peak at 0.272
+order  8: largest pole 0.9940, one fraction peaks at 0.292, sections peak at 0.292
+order 12: largest pole 1.0702, one fraction peaks at nan, sections peak at 0.307
+```
+
+> [!WARNING]
+> **Always ask for `output="sos"`** and use `sosfilt` or `sosfiltfilt`. The `b, a` form is SciPy's default for historical reasons. It's fine for low orders and a trap for high ones.
+
+#### Fixed Point: Small Chips, Whole Numbers
+Many microcontrollers do signal processing in integers. In **Q15** format, a 16-bit integer stands for a fraction: 32,768 means 1.0, so the range is −1 to just under 1. Multiply two and you shift right by 15 bits. Three things go wrong:
+
+- **Coefficients round.** Biquad values near 2 need a different format (such as Q14), and low-frequency filters have poles so close to the circle that rounding shifts them noticeably. With 14 fractional bits, a pole pair meant for 60 Hz at 48 kHz has $a_1 \approx -2\cos(\omega_0)$ within 0.0001 of −2, about one rounding step.
+- **Sums overflow.** Integer overflow wraps from loud positive to loud negative, a horrible crack. Use a wider accumulator and *saturating* arithmetic, which clips instead.
+- **Tiny loops never die.** Rounding in the feedback path can keep a filter muttering to itself after the input stops, called a **limit cycle**.
+
+The cures: 32-bit state, scale the signal to leave **headroom**, process low frequencies at a lower sample rate, or pick a chip with a floating-point unit and move on with your life. Many modern small ones have it.
+
+> **Try It Yourself (8 mins):** (a) What Q gives a 1 Hz wide notch at 50 Hz? (b) What's 0.3 as a Q15 integer? (c) In the first code block, raise Q to 300. How much hum is left after half a second? Why isn't sharper always better?
+
+### 20. Phase, Group Delay and Filtering Backwards
+
+Filters change *when* things happen as well as how loud they are. Sometimes nobody cares. Sometimes it moves a heartbeat's peak and ruins your study.
+
+#### Linear Phase Means Pure Delay
+A delay of $D$ samples multiplies each frequency by $e^{-j\omega D}$, a phase that falls in a straight line. So if a filter's phase is a straight line, it delays everything equally and the waveform keeps its shape. Symmetric FIR filters do exactly this, with a delay of $(N-1)/2$ samples. A 201-tap filter at 8 kHz is 100 samples late, or 12.5 ms.
+
+For other filters, the useful measure is **group delay**, the slope of the phase:
+
+$$
+\tau(\omega) = -\frac{d\phi}{d\omega}
+$$
+
+It tells you how late a small packet of energy around that frequency arrives. IIR filters are worst near their cutoff, where some frequencies lag behind others and sharp events get smeared.
+
+#### The Zero-Phase Trick
+If you have the whole recording, you can cheat time. Filter it forwards, flip the result, filter again, and flip back. The second pass undoes the first one's delay exactly. That's `filtfilt`, and its SOS sibling `sosfiltfilt`.
+
+```python
+import numpy as np
+from scipy import signal
+
+fs = 500
+t = np.arange(2 * fs) / fs
+bump = np.exp(-((t - 1) / 0.02)**2)              # a smooth pulse at exactly 1.000 s
+x = bump + np.random.default_rng(2).normal(0, 0.05, t.size)
+
+sos = signal.butter(4, 20, fs=fs, output="sos")
+fir = signal.firwin(101, 20, fs=fs)
+outs = {"IIR forward": signal.sosfilt(sos, x),
+        "IIR filtfilt": signal.sosfiltfilt(sos, x),
+        "FIR as is": signal.lfilter(fir, 1, x),
+        "FIR shifted": np.convolve(x, fir, mode="same")}
+for name, y in outs.items():
+    print(f"{name:13s} peak at {t[np.argmax(y)]:.3f} s, height {y.max():.2f}")
+
+w, H = signal.freqz_sos(sos, worN=[20], fs=fs)
+print(f"gain at 20 Hz: one pass {20*np.log10(abs(H[0])):.1f} dB, two passes {40*np.log10(abs(H[0])):.1f} dB")
+```
+```text
+IIR forward   peak at 1.024 s, height 0.92
+IIR filtfilt  peak at 1.000 s, height 0.89
+FIR as is     peak at 1.100 s, height 0.89
+FIR shifted   peak at 1.000 s, height 0.89
+gain at 20 Hz: one pass -3.0 dB, two passes -6.0 dB
+```
+
+![A pulse centered at 1.0 seconds, filtered three ways. The forward IIR output peaks late and is lopsided. The filtfilt output is centered and symmetric.](figures/fig09_phase.svg)
+
+*Figure 12. The same filter run forwards only, and run both ways.*
+
+Three cautions about `filtfilt`:
+
+1. **The filter is applied twice.** Your −3 dB cutoff becomes −6 dB, and the order effectively doubles. Say so when you report your method.
+2. **It isn't causal.** The output starts reacting *before* the event, because the backward pass saw it coming. If your question is "when did it begin?", that's a problem.
+3. **It can't run live.** You need the end of the recording before you can start.
+
+> **Try It Yourself (5 mins):** (a) How late, in milliseconds, is a 101-tap linear-phase FIR at 500 Hz? Does the code agree? (b) A colleague used `filtfilt` and reports that brain activity began 5 ms before the stimulus. What do you suggest?
+
+### 21. Changing the Sample Rate
+
+You often have more samples than you need, or the wrong number of them. Changing the rate well takes one filter and one rule.
+
+#### Going Down: Decimation
+Keeping every $M$-th sample is just sampling again at a lower rate, so the Nyquist limit drops too, and anything above it aliases. The rule is **filter first, then throw away**. The filter's cutoff belongs a little under the *new* Nyquist frequency.
+
+```python
+import numpy as np
+from scipy import signal
+
+fs, M = 48_000, 6                                # going to 8 kHz
+t = np.arange(fs) / fs
+x = np.sin(2*np.pi*1000*t) + np.sin(2*np.pi*9000*t)      # 9 kHz can't survive this trip
+
+h = signal.firwin(121, 3500, fs=fs)
+good, bad = np.convolve(x, h, mode="same")[::M], x[::M]
+tt = t[::M]
+amp = lambda y, f: 2 * abs(np.mean(y * np.exp(-2j * np.pi * f * tt)))
+print(f"just skipping samples: tone at 1000 Hz has amplitude {amp(bad, 1000):.3f}")
+print(f"filter, then skip:     tone at 1000 Hz has amplitude {amp(good, 1000):.3f}")
+```
+```text
+just skipping samples: tone at 1000 Hz has amplitude 2.000
+filter, then skip:     tone at 1000 Hz has amplitude 0.999
+```
+
+The 9 kHz tone aliased to exactly 1 kHz and landed on top of the one we wanted. Skipping samples gave the wrong answer with no warning at all.
+
+#### Going Up: Interpolation
+To raise the rate by $L$, insert $L-1$ zeros after each sample, then low-pass filter. The zeros create mirror-image copies of the spectrum (**images**), and the filter removes them. Multiply by $L$ to restore the level. No new information appears, just more points on the same curve.
+
+#### Fractions, and Skipping the Waste
+For 44.1 to 48 kHz, go up by 160 and down by 147. Done literally, that means running at 7 million samples per second. It isn't done literally. When decimating, most filter outputs get thrown away, so don't compute them. When interpolating, most inputs are zero, so don't multiply by them.
+
+Splitting the filter into $M$ sub-filters, each holding every $M$-th tap, organizes this neatly. That's a **polyphase** filter: the same output with $1/M$ of the work. `sp.decimate_polyphase` shows how, and the tests confirm it matches the slow way. `scipy.signal.resample_poly(x, up, down)` is the version to use.
+
+```python
+import numpy as np
+from scipy import signal
+import sp                                        # from this repo's code/ folder
+
+rng = np.random.default_rng(0)
+x, h = rng.normal(size=48_000), signal.firwin(121, 3500, fs=48_000)
+same = np.allclose(sp.decimate_naive(x, h, 6), sp.decimate_polyphase(x, h, 6))
+print("same answer:", same, "| multiplications per output:", 121 * 6, "vs", 121)
+
+y = signal.resample_poly(np.sin(2*np.pi*1000*np.arange(44_100)/44_100), 160, 147)
+ref = np.sin(2*np.pi*1000*np.arange(48_000)/48_000)
+print(len(y), "samples; worst error away from the ends:", f"{np.abs(y - ref)[500:-500].max():.4f}")
+```
+```text
+same answer: True | multiplications per output: 726 vs 121
+48000 samples; worst error away from the ends: 0.0007
+```
+
+> [!NOTE]
+> **Avoid `scipy.signal.resample` for ordinary recordings.** It works through one giant FFT, which assumes the signal repeats, so mismatched ends cause ripples. It's great for truly periodic data. `resample_poly` is the safer habit.
+
+Lowering the rate early is often the cheapest optimization you have. Filters get shorter in proportion (Section 17's formula depends on $\Delta f/f_s$), and there are fewer samples to run them on, so the saving is *squared*.
+
+> **Try It Yourself (8 mins):** (a) You have accelerometer data at 3,200 Hz and care only about vibration under 100 Hz. What's a sensible decimation factor, and where does the filter's stopband need to begin? (b) What up and down factors take 32 kHz to 48 kHz? (c) An FIR low-pass costs 1,000 taps at 48 kHz. About how many multiplications per second does it take there, and how many if you could do the same job at 8 kHz?
+
+## Part 4: Noise and Hidden Signals
+
+### 22. Noise, SNR and the Power of Averaging
+
+Noise isn't one thing. Knowing which kind you have tells you which tool will work, and which will waste your afternoon.
+
+#### A Field Guide
+
+| Kind | What it looks like | What removes it |
+| :--- | :--- | :--- |
+| **White** (hiss, thermal) | Flat spectrum, no memory | Filter to the band you need, then average |
+| **Pink, or 1/f** (drift, flicker) | Stronger at low frequencies | High-pass, or measure differences |
+| **Hum** (mains) | Lines at 50 or 60 Hz and multiples | Fit and subtract, or notch (Section 30) |
+| **Impulsive** (clicks, dropouts) | Rare, huge, brief | Median, or find and repair (Section 29) |
+| **Interference** (someone else's signal) | Structured, often in its own band | Filter, or adaptive cancel (Section 25) |
+| **Quantization** | Looks white if dithered | More bits, or oversample |
+
+The words matter. **White** describes the spectrum: every frequency equally. **Gaussian** describes the histogram: a bell curve. Noise can be either one without the other.
+
+#### Why Filtering Improves SNR
+White noise power is spread evenly from 0 to Nyquist. If your signal occupies one tenth of that range, a band-pass filter keeps all of the signal and one tenth of the noise power. That's a free 10 dB:
+
+$$
+\text{SNR gain} = 10\log_{10}\frac{f_s/2}{B}
+$$
+
+where $B$ is the width you keep. This is the honest limit of plain filtering. **Noise in the same band as your signal can't be filtered out**, because the filter can't tell them apart. For that you need to know something else about your signal, such as its exact shape (Section 24) or that it repeats.
+
+#### Averaging Repeats
+If you can trigger the same event many times, line up the recordings and average. The signal adds in step. The noise doesn't, so its RMS falls by $\sqrt{K}$ over $K$ repeats. In decibels that's $10\log_{10}K$: 3 dB per doubling. Brain researchers see microvolt responses to a beep this way, under activity many times bigger.
+
+```python
+import numpy as np
+
+fs = 1000
+t = np.arange(400) / fs
+pulse = np.sin(2*np.pi*15*t) * np.exp(-((t - 0.2) / 0.05)**2)
+rng = np.random.default_rng(7)
+
+for repeats in (1, 16, 256):
+    trials = pulse + rng.normal(0, 1.0, (repeats, t.size))
+    avg = trials.mean(axis=0)
+    snr = 10 * np.log10(np.mean(pulse**2) / np.mean((avg - pulse)**2))
+    late = np.mean([np.roll(tr, rng.integers(-15, 16)) for tr in trials], axis=0)
+    print(f"{repeats:4d} repeats: SNR {snr:5.1f} dB (theory {-9.0 + 10*np.log10(repeats):5.1f}), "
+          f"peak {avg.max():.2f}, with sloppy timing {late.max():.2f}")
+```
+```text
+   1 repeats: SNR -10.4 dB (theory  -9.0), peak 2.26, with sloppy timing 2.26
+  16 repeats: SNR   1.3 dB (theory   3.0), peak 1.34, with sloppy timing 1.11
+ 256 repeats: SNR  12.6 dB (theory  15.1), peak 0.91, with sloppy timing 0.64
+```
+
+Two lessons. The gain matches theory. And averaging demands **alignment**: with triggers that wobble by up to 15 ms either way, the pulse smears and its peak shrinks, however many repeats you add.
+
+#### Oversampling
+Averaging neighbors works too. Sample 4 times faster than you need, filter, decimate, and you've gained 6 dB, or one extra bit, provided the noise is white and at least about one step in size. (That's dither, showing up for work without being asked.)
+
+> **Try It Yourself (8 mins):** (a) A signal fills 0–200 Hz and you sample at 8 kHz in white noise. How many dB does an ideal low-pass gain you? (b) Your SNR is −14 dB per trial and you need +6 dB. How many repeats? (c) Why doesn't averaging fix hum if you trigger exactly 10 times a second in a 60 Hz country? What trigger rate would help?
+
+### 23. Power Spectral Density and Welch's Method
+
+Ask "how much noise is there?" and the right answer is "over what bandwidth?" The **power spectral density (PSD)** is noise power per hertz. It has odd-looking units, such as V²/Hz, and data sheets often quote the square root, V/√Hz.
+
+$$
+\text{noise power in a band} = \int_{f_1}^{f_2} \text{PSD}(f)\,df
+$$
+
+For white noise, that's just density times width.
+
+**Worked example.** A sensor's data sheet says 40 nV/√Hz. In a 1,000 Hz bandwidth, the noise is $40 \times \sqrt{1000} = 1{,}265$ nV, or about 1.3 µV RMS. Narrow the band to 10 Hz and it's 0.13 µV.
+
+#### Tones and Noise Scale Differently
+Here's a trap that catches professionals. Make your FFT longer and a tone's peak stays put (in amplitude scaling) while the noise floor *drops*, because each bin gets narrower and catches less noise. So "the noise floor is at −110 dB" is meaningless without the bin width. Use the right tool:
+
+- **To measure a tone,** use an amplitude spectrum: divide by the window's sum. SciPy calls this `scaling="spectrum"`, squared.
+- **To measure noise,** use a density: divide by $f_s$ times the sum of the squared window. SciPy calls this `scaling="density"`.
+
+#### Why One FFT Isn't Enough
+Take one FFT of white noise and you get a jagged mess, and here's the surprise: *more data doesn't smooth it*. A longer FFT gives you more bins, each just as erratic. The spread of each bin's estimate is as large as the estimate itself.
+
+**Welch's method** (Peter Welch, 1967) spends the data differently. Cut it into overlapping blocks, window each, and average the power spectra. You give up frequency detail and get back a trustworthy curve.
+
+![Two spectra of the same noise with one weak tone. Top: a single long FFT is a dense jagged band about 20 dB thick. Bottom: Welch's average is a smooth line with a clear bump at the tone.](figures/fig10_welch.svg)
+
+*Figure 13. The same ten seconds of data. Averaging turns grass into a lawn.*
+
+```python
+import numpy as np
+from scipy import signal
+
+fs, sigma = 8000, 0.2
+rng = np.random.default_rng(3)
+x = rng.normal(0, sigma, 10 * fs)                # white noise, known density
+true = sigma**2 / (fs / 2)                       # all the power, spread over 0..fs/2
+
+for name, (f, P) in {"one FFT": signal.periodogram(x, fs),
+                     "Welch": signal.welch(x, fs, nperseg=1024)}.items():
+    P = P[5:-5]
+    print(f"{name:8s} mean/true {P.mean()/true:.3f}, scatter {P.std()/P.mean():.0%}, "
+          f"bins {f[1]:.2f} Hz apart")
+
+f, P = signal.welch(x, fs, nperseg=1024)
+band = (f >= 1000) & (f <= 2000)
+print(f"RMS from 1 to 2 kHz: {np.sqrt(np.sum(P[band]) * f[1]):.4f}, "
+      f"expected {sigma * np.sqrt(1000 / 4000):.4f}")
+```
+```text
+one FFT  mean/true 0.997, scatter 101%, bins 0.10 Hz apart
+Welch    mean/true 0.999, scatter 8%, bins 7.81 Hz apart
+RMS from 1 to 2 kHz: 0.1005, expected 0.1000
+```
+
+Both are right *on average*. Only one is any use to look at.
+
+`nperseg` is the knob. Larger gives finer frequency detail and more scatter. Start with blocks that give you 5 to 10 bins across the narrowest feature you care about, and check that at least 10 blocks fit in your data. If they don't, record for longer.
+
+> [!TIP]
+> **If a few big glitches contaminate your data,** pass `average="median"` to `welch`. One bad block then can't drag the whole estimate up.
+
+> **Try It Yourself (8 mins):** (a) A sensor has 5 µV/√Hz noise. How much RMS noise is there from 0 to 400 Hz? (b) White noise with RMS 1.0 is sampled at 2 kHz. What's its one-sided PSD? (c) In the code, set `nperseg` to 256 and 8192. Predict which way the scatter goes before you run it.
+
+### 24. Matched Filters: Finding What You Know Is There
+
+You know exactly what you're looking for: a sonar ping, a packet's opening pattern, a heartbeat. You just don't know when it arrives, and it's weaker than the noise. The best linear detector there is turns out to be simple: **correlate with a copy of the thing itself.**
+
+#### Why It's the Best
+At each offset, a correlation multiplies the received samples by the template and adds up. The template weights each sample by how much signal it should contain: listen hard where the signal is strong, ignore the rest. When the noise is white, no other linear filter gives a higher peak SNR. That's the **matched filter**, and its output SNR at the peak has a beautiful formula:
+
+$$
+\text{SNR}_{\text{peak}} = \frac{E}{\sigma^2}, \qquad E = \sum_n s[n]^2
+$$
+
+$E$ is the template's energy and $\sigma^2$ is the noise power per sample. **The shape doesn't appear.** A short loud pulse and a long quiet one with equal energy are equally detectable. That's liberating: if you can't shout, talk longer.
+
+The shape does decide how *precisely* you can time the arrival. A long plain tone gives a broad, rippling peak. A **chirp**, whose frequency sweeps, gives a narrow one, because it only matches itself when lined up exactly. *The "Pro Enough" Guide to Building Lasers, Sonar & Sensing Devices* (§17) uses this for ranging.
+
+```python
+import numpy as np
+from scipy import signal
+
+fs, n = 8000, 1600
+t = np.arange(n) / fs
+rng = np.random.default_rng(12)
+shapes = {"200 ms tone": np.sin(2*np.pi*1000*t),
+          "200 ms chirp": signal.chirp(t, 700, t[-1], 1600)}
+
+sigma, where = 2.0, 6000
+for name, s in shapes.items():
+    x = rng.normal(0, sigma, 16_000)
+    x[where:where + n] += s
+    mf = np.correlate(x, s, mode="valid") / (sigma * np.sqrt(np.sum(s**2)))   # noise RMS = 1
+    clean = np.abs(np.correlate(np.pad(s, 400), s, mode="valid"))
+    width = np.sum(np.abs(signal.hilbert(clean)) > 0) and np.sum(clean > 0.5 * clean.max())
+    print(f"{name:13s} input SNR {10*np.log10(np.mean(s**2)/sigma**2):.1f} dB; "
+          f"peak {np.abs(mf).max():.1f} sigma at {np.argmax(np.abs(mf)) - where:+d} samples; "
+          f"{width} offsets above half height")
+```
+```text
+200 ms tone   input SNR -9.0 dB; peak 13.6 sigma at -28 samples; 601 offsets above half height
+200 ms chirp  input SNR -9.0 dB; peak 14.7 sigma at +0 samples; 7 offsets above half height
+```
+
+Each sample's signal power is 9 dB *below* the noise. After the filter, the peak stands about 14 standard deviations tall.
+
+#### Setting the Threshold
+Noise alone also makes bumps, and over many offsets some get large. With $\sigma$-scaled output, a 5σ bump from Gaussian noise is less than a one-in-a-million event per offset. So 5 or 6σ is a sensible first threshold, and you should then test it on recordings with no signal in them. The **false alarm rate** is part of the result: "we detected it" means little without "and here's how often we detect nothing."
+
+#### When It Isn't White
+If the noise is stronger at some frequencies, the plain matched filter listens too hard to the noisy ones. The fix is to **whiten** first: flatten the noise spectrum by filtering, apply the same filter to the template, then correlate. Gravitational wave detectors do essentially this. In Part 5 we do the poor person's version, removing the hum first.
+
+> **Try It Yourself (8 mins):** (a) A pulse has 100 samples of amplitude 0.5 (a flat rectangle) in noise with $\sigma = 1$. What's the peak SNR as a power ratio and in dB? How many sigma is the peak? (b) You double the pulse's length and halve its amplitude. Better or worse?
+
+### 25. Adaptive Filters: Letting the Filter Design Itself
+
+Sometimes you can't design a filter in advance, because the interference drifts or the path it takes is unknown. An **adaptive filter** adjusts its own taps, sample by sample, to make an error as small as possible.
+
+#### The Two-Microphone Trick
+Someone is talking next to a noisy machine. Put one microphone near the talker (the **primary**) and one by the machine (the **reference**). The primary hears speech plus a version of the machine noise that has traveled through the room. The reference hears almost only the machine.
+
+If we knew the room's effect, we'd filter the reference to match and subtract. We don't, so we let the filter learn it. Whatever part of the primary *can* be predicted from the reference is noise by definition. What's left over is the talker.
+
+```mermaid
+flowchart LR
+  R["Reference mic: machine"] --> F["Adjustable FIR"]
+  P["Primary mic: voice + noise"] --> S["Subtract"]
+  F --> S
+  S --> E["Output: cleaned voice"]
+  E -- "nudges the taps" --> F
+```
+
+*Figure 14. The adaptive noise canceller. Its error signal is the output you want.*
+
+#### LMS in One Line
+The **least mean squares (LMS)** rule, from Bernard Widrow and Ted Hoff in 1960, is startlingly simple. After each output, nudge every tap in the direction that would have shrunk the error:
+
+$$
+\mathbf{w} \leftarrow \mathbf{w} + \mu\,e[n]\,\mathbf{x}[n]
+$$
+
+If you've met machine learning, you'll recognize it: gradient descent, one sample at a time, with $\mu$ as the learning rate. The practical version is **normalized LMS (NLMS)**, which divides by the recent input power so that $\mu$ doesn't depend on volume. Keep $\mu$ between 0 and 2 for stability, and well below 1 for calm.
+
+```python
+import numpy as np
+
+def nlms(ref, primary, taps, mu):
+    w, buf, err = np.zeros(taps), np.zeros(taps), np.empty(len(primary))
+    for n in range(len(primary)):
+        buf = np.roll(buf, 1); buf[0] = ref[n]           # newest sample first
+        err[n] = primary[n] - w @ buf                    # subtract our best guess
+        w += mu * err[n] * buf / (buf @ buf + 1e-9)      # learn from what's left
+    return err, w
+
+fs = 8000
+rng = np.random.default_rng(4)
+t = np.arange(4 * fs) / fs
+voice = 0.3 * np.sin(2*np.pi*300*t) * (np.sin(2*np.pi*2*t) > 0)      # stand-in for speech
+machine = rng.normal(size=t.size)
+room = np.array([0, 0, 0.8, 0.4, -0.3, 0.2, 0.1])                    # unknown to the filter
+primary = voice + np.convolve(machine, room)[:t.size]
+
+snr = lambda y: 10 * np.log10(np.mean(voice[-fs:]**2) / np.mean((y - voice)[-fs:]**2))
+print(f"before: {snr(primary):.1f} dB")
+for mu in (0.5, 0.05, 0.005):
+    out, w = nlms(machine, primary, 16, mu)
+    print(f"mu {mu:<5}: {snr(out):5.1f} dB in the last second, taps {np.round(w[:7], 2)}")
+```
+```text
+before: -16.2 dB
+mu 0.5  :   4.4 dB in the last second, taps [ 0.  -0.   0.8  0.4 -0.3  0.2  0.1]
+mu 0.05 :  15.9 dB in the last second, taps [-0.  -0.   0.8  0.4 -0.3  0.2  0.1]
+mu 0.005:  28.0 dB in the last second, taps [-0.   0.   0.8  0.4 -0.3  0.2  0.1]
+```
+
+It discovered the room. And look at the step size: large $\mu$ learns fast but keeps jittering, because the voice itself looks like error. Small $\mu$ settles closer, if you give it time. That speed-versus-jitter trade is the main thing to tune.
+
+#### Where It Fails
+- **The reference must not contain the voice.** If it does, the filter cancels the voice too.
+- **The filter must be long enough** to cover the room's delay and echoes.
+- **It can only remove what's linearly related** to the reference.
+
+The same loop runs echo cancellation in video calls (the reference is what your speaker plays), the equalizers that let modems cope with bad lines, and, with extra care about delay, noise-canceling headphones.
+
+> **Try It Yourself (8 mins):** (a) Do one NLMS step by hand. Taps $[0, 0]$, inputs $[1, 2]$, primary 5, $\mu = 1$. What are the error and the new taps? If the same inputs come again, what's the new error? (b) In the code, shorten the filter to 4 taps. What happens and why?
+
+### 26. The Analytic Signal: Envelope and Instantaneous Frequency
+
+Look at a bell's sound and you see a fast wiggle inside a slowly fading outline. How do you compute the outline? Taking peaks is fussy. There's an elegant way, and it comes from Section 7's observation that a real sine is two counter-rotating arrows.
+
+#### Throw Half Away
+Delete the negative frequencies and double the positive ones. Now a cosine becomes a single arrow, $A\cos\theta \to Ae^{j\theta}$, and at every instant you can read off:
+
+- the arrow's length, which is the **envelope**, and
+- how fast it's turning, which is the **instantaneous frequency**.
+
+The result is the **analytic signal**. Its real part is your original and its imaginary part is the **Hilbert transform**, the same signal with every component shifted by a quarter cycle. SciPy's function is called `hilbert`, but watch out: it returns the whole analytic signal, not just the imaginary part.
+
+```python
+import numpy as np
+from scipy import signal
+
+fs = 8000
+t = np.arange(fs) / fs
+envelope = np.exp(-3 * t)                                  # a decaying ring...
+phase = 2 * np.pi * (600 * t + 50 * t**2)                  # ...gliding from 600 to 700 Hz
+z = signal.hilbert(envelope * np.cos(phase))
+
+env = np.abs(z)
+freq = np.diff(np.unwrap(np.angle(z))) * fs / (2 * np.pi)
+for when in (0.25, 0.5, 0.75):
+    i = int(when * fs)
+    print(f"t={when}: envelope {env[i]:.4f} (true {envelope[i]:.4f}), "
+          f"frequency {freq[i]:.1f} Hz (true {600 + 100*when:.1f})")
+```
+```text
+t=0.25: envelope 0.4724 (true 0.4724), frequency 625.1 Hz (true 625.0)
+t=0.5: envelope 0.2231 (true 0.2231), frequency 650.0 Hz (true 650.0)
+t=0.75: envelope 0.1054 (true 0.1054), frequency 674.6 Hz (true 675.0)
+```
+
+The function `np.unwrap` deserves a mention. Angles come back between −180° and 180°, so a steadily turning arrow appears to jump. Unwrapping removes those jumps before you differentiate.
+
+#### The Fine Print
+It works beautifully for **one component at a time**. The "instantaneous frequency" of a chord is a mathematically valid, physically silly number that swings wildly. So **band-pass first, then take the envelope.** It also misbehaves near the ends of a recording, since it's computed with an FFT that assumes repetition, so distrust the edges.
+
+People use this to demodulate radio (Section 34), measure how fast vibrations die out, and find failing bearings. A damaged bearing clicks regularly, and each click makes the metal ring at a high frequency. The spectrum of the *raw* vibration shows the ringing. The spectrum of its *envelope* shows the click rate, which identifies the damaged part.
+
+> **Try It Yourself (8 mins):** (a) What's the analytic signal of $5\sin(\omega n)$, and what's its envelope? (b) Predict the envelope of the sum of two equal tones at 500 and 504 Hz, then check it. What do we call that effect in music? (c) Add noise at RMS 0.1 to the example. Which suffers more, the envelope or the frequency? What would you do first?
